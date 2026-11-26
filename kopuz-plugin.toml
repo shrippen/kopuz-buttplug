@@ -9,7 +9,7 @@ network = ["$server"]
 
 [integration]
 server = "url"
-panel = true
+controls = true
 listens = ["playback", "audio"]
 
 [[integration.field]]
