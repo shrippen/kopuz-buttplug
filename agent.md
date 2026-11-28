@@ -18,6 +18,12 @@ A kopuz community plugin (WASM component, `wasm32-wasip2`): an integration that 
 - Intiface takes one client at a time; a second connection is refused, and the plugin says
   so in its status line.
 
+## Structure
+
+Building blocks, layers (who may call whom), where new things go and known deviations are
+in `ARCHITECTURE.md`, only there. Read it before new code; a change to the structure changes
+the file in the same PR.
+
 ## Depends on kopuz
 
 - `kopuz-plugin-sdk` is pinned to a commit of the fork `shrippen/kopuz`. The live controls
