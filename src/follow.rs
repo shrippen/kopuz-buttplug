@@ -29,9 +29,9 @@ impl Follow {
 
     pub fn label(self) -> &'static str {
         match self {
-            Follow::Level => "The loudness",
-            Follow::Low => "The bass",
-            Follow::Beat => "The beat",
+            Follow::Level => "Loudness",
+            Follow::Low => "Bass",
+            Follow::Beat => "Beat",
         }
     }
 

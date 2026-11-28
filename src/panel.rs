@@ -76,13 +76,13 @@ fn slider(key: &str, label: &str, fraction: f32, quick: Quick) -> Control {
     }
 }
 
-/// A choice of what to follow; `rest` adds "Like the rest" first.
+/// A choice of what to follow; `rest` adds "Default" first.
 fn choice(key: &str, label: &str, picked: &str, rest: bool, quick: Quick) -> Control {
     let mut options = Vec::new();
     if rest {
         options.push(ChoiceOption {
             value: LIKE_REST.into(),
-            label: "Like the rest".into(),
+            label: "Default".into(),
         });
     }
     options.extend(Follow::ALL.map(|follow| ChoiceOption {
@@ -122,11 +122,11 @@ fn device_section(key: &str, title: &str, now: Option<f32>, prefs: &Prefs) -> Se
             vec![
                 Control {
                     value: now,
-                    ..control(NOW, "Now", ControlKind::Meter, Quick::Yes)
+                    ..control(NOW, "Level", ControlKind::Meter, Quick::Yes)
                 },
                 toggle(ON, "On", device.on, Quick::No),
                 slider(STRENGTH, "Strength", device.cap, Quick::No),
-                choice(FOLLOWS, "Follows", follows, true, Quick::No),
+                choice(FOLLOWS, "Follow", follows, true, Quick::No),
                 control(TEST, "Test", ControlKind::Button, Quick::No),
             ]
         }

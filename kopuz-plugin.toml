@@ -14,8 +14,8 @@ listens = ["playback", "audio"]
 
 [[integration.field]]
 key = "url"
-label = "Address"
+label = "Intiface Central address"
 kind = "url"
 placeholder = "ws://127.0.0.1:12345"
-help = "The server address shown in Intiface Central. Start its server first."
+help = "Shown in Intiface Central once its server runs."
 required = true

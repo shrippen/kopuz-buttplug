@@ -25,7 +25,7 @@ pub const TEST: &str = "test";
 pub const DEFAULT_MASTER: f32 = 0.5;
 /// Sliders are in percent.
 pub const PERCENT: f32 = 100.0;
-/// The choice value of "Like the rest".
+/// The choice value of "Default": like the plugin-wide setting.
 pub const LIKE_REST: &str = "";
 
 /// What the engine does after a setting changed.
