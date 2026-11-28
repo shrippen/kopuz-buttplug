@@ -1,11 +1,30 @@
+[workspace]
+
+[workspace.package]
+edition = "2024"
+rust-version = "1.95.0"
+license = "EUPL-1.2"
+
+[workspace.lints.clippy]
+print_stdout = "deny"
+print_stderr = "deny"
+
+# Small beats fast: a plugin spends its time waiting on kopuz or the network.
+[profile.release]
+opt-level = "s"
+lto = "thin"
+codegen-units = 1
+panic = "abort"
+strip = "symbols"
+
 [package]
 name = "kopuz-plugin-buttplug"
 version = "0.1.0"
 edition.workspace = true
 rust-version.workspace = true
-description = "Drives buttplug.io devices through Intiface Central, following the music."
+description = "A kopuz plugin: drives buttplug.io devices through Intiface Central, following the music."
 license.workspace = true
-repository.workspace = true
+repository = "https://github.com/shrippen/kopuz-buttplug"
 publish = false
 
 [lib]
@@ -15,5 +34,5 @@ crate-type = ["cdylib"]
 workspace = true
 
 [dependencies]
-kopuz-plugin-sdk = { path = "../sdk" }
-serde_json = { workspace = true }
+kopuz-plugin-sdk = { git = "https://github.com/Kopuz-org/kopuz" }
+serde_json = "1.0"
