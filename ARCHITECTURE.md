@@ -40,11 +40,12 @@ pauses.
                                             |            |
  wire                                    protocol.rs   ws.rs
  ------------------------------------------------------------------
- leaf       follow.rs   (read by engine, panel, prefs, session; uses nothing)
+ leaf       follow.rs   (read by lib, engine, panel, prefs, session; uses nothing)
 ```
 
-- A block calls only blocks below it. `protocol.rs`, `ws.rs` and `follow.rs` use no other
-  block of the plugin.
+- A block calls only blocks below it. `lib.rs` also names `ws.rs` (the stream it adapts)
+  and `follow.rs` (the music it hands on). `protocol.rs`, `ws.rs` and `follow.rs` use no
+  other block of the plugin.
 - The seam to the host is the connection: `ws.rs` works on any byte stream (`Link`),
   `engine.rs` on any way to open one (`Connect`). Only `lib.rs` names kopuz's network
   type. Everything below `lib.rs` runs natively in tests, against a scripted stream or a
@@ -55,8 +56,9 @@ pauses.
   actually goes out.
 - `panel.rs` and `prefs.rs` never touch the connection. `panel.rs` reads the device state,
   it does not change it.
-- The SDK's data types (sections, controls, errors) and its log macros may be used anywhere
-  in `src/`. Time is the standard clock, read in `session.rs` and `engine.rs`.
+- The SDK's data types (sections, controls, errors) may be used anywhere in `src/`. Logging
+  (`warn!`) is the one host call allowed outside `lib.rs`; native builds drop it. Time is
+  the standard clock, read in `session.rs` and `engine.rs`.
 - kopuz holds only abstract mechanics (a byte stream, audio levels, drawing controls,
   keeping their values). Anything about devices is decided here, never proposed as host
   logic.
