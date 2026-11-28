@@ -38,7 +38,7 @@ To build against a kopuz checkout that is not released yet, point the SDK at
 it in `.cargo/config.toml` (not committed):
 
 ```toml
-[patch."https://github.com/Kopuz-org/kopuz"]
+[patch."https://github.com/shrippen/kopuz"]
 kopuz-plugin-sdk = { path = "../kopuz/daemon/plugins/sdk" }
 ```
 

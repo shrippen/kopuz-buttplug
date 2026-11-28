@@ -20,11 +20,10 @@ A kopuz community plugin (WASM component, `wasm32-wasip2`): an integration that 
 
 ## Depends on kopuz
 
-- `kopuz-plugin-sdk` comes from `Kopuz-org/kopuz` by Git. The live controls (`controls`,
-  `panel`, `act`, quick controls in the player) are proposed upstream; until they are
-  merged the build needs the local patch in `.cargo/config.toml` (README) and CI fails at
-  the SDK.
-- Commit `Cargo.lock` once the SDK resolves from Git.
+- `kopuz-plugin-sdk` is pinned to a commit of the fork `shrippen/kopuz`. The live controls
+  (`controls`, `panel`, `act`, quick controls in the player) are proposed upstream
+  (Kopuz-org/kopuz #1121–#1130). Once merged, point the SDK back at `Kopuz-org/kopuz` and
+  update `Cargo.lock`.
 - kopuz holds only abstract host mechanics; anything about devices belongs here.
 
 ## Checks
