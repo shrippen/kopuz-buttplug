@@ -828,6 +828,18 @@ mod tests {
         }]
     }
 
+    #[test]
+    fn the_strength_scales_what_a_device_follows() {
+        let mut prefs = Prefs::default();
+        prefs.act("", prefs::STRENGTH, 25.0, "").unwrap();
+        prefs.act("", prefs::FOLLOW, 0.0, "beat").unwrap();
+        let levels = Followers::default().feed(&beat());
+
+        let drive = drive_for(&prefs, &levels, "Toy").unwrap();
+        assert_eq!(drive.value, 0.25);
+        assert_eq!(drive.strength, 0.25);
+    }
+
     /// The server's next message of this kind, skipping the others.
     fn next_of(rx: &Receiver<(String, Value)>, wanted: &str) -> Value {
         loop {
