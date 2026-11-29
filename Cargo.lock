@@ -206,7 +206,7 @@ dependencies = [
 [[package]]
 name = "kopuz-plugin-sdk"
 version = "1.0.1"
-source = "git+https://github.com/shrippen/kopuz?rev=9ecadb0246e66c6ea95ce3a0e3889f5ea4b2b1a5#9ecadb0246e66c6ea95ce3a0e3889f5ea4b2b1a5"
+source = "git+https://github.com/Kopuz-org/kopuz?rev=68c691eef11c607da3e51780ab013889ded38be0#68c691eef11c607da3e51780ab013889ded38be0"
 dependencies = [
  "base64",
  "serde",
