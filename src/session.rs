@@ -34,14 +34,14 @@ const DEFAULT_NAME: &str = "Device";
 pub struct DeviceState {
     pub devices: BTreeMap<u32, Device>,
     /// The step last sent per (device, actuator); absent means 0.
-    pub sent: BTreeMap<(u32, u32), u32>,
+    sent: BTreeMap<(u32, u32), u32>,
     /// When a device was last sent a command, for its timing gap.
-    pub sent_at: BTreeMap<u32, Instant>,
+    sent_at: BTreeMap<u32, Instant>,
     /// Per (device, axis): the position last sent when following a level, the
     /// stroke length when following the beat; absent means 0.
-    pub axes: BTreeMap<(u32, u32), f32>,
+    axes: BTreeMap<(u32, u32), f32>,
     /// Per device: when its last beat stroke went out and whether it ended high.
-    pub beating: BTreeMap<u32, (Instant, bool)>,
+    beating: BTreeMap<u32, (Instant, bool)>,
 }
 
 /// Whether a device follows the beat, and if so whether one just came.
