@@ -11,8 +11,15 @@ const DRIVEN: [&str; 5] = ["Vibrate", "Oscillate", "Rotate", "Constrict", "Infla
 /// Pause between commands to a device when it names none.
 const DEFAULT_GAP_MS: u32 = 100;
 
+/// Values go out rounded to this many parts, so f32 noise stays off the wire.
+const WIRE_PARTS: f64 = 10_000.0;
+
 /// The `Id` of the opening handshake; later messages count up from it.
 pub const HANDSHAKE_ID: u32 = 1;
+
+fn rounded(value: f64) -> f64 {
+    (value * WIRE_PARTS).round() / WIRE_PARTS
+}
 
 fn packet(message: Value) -> String {
     Value::Array(vec![message]).to_string()
@@ -57,7 +64,7 @@ pub fn scalar_cmd(id: u32, device: u32, scalars: &[Scalar]) -> String {
         .map(|scalar| {
             json!({
                 "Index": scalar.index,
-                "Scalar": (scalar.value * 10_000.0).round() / 10_000.0,
+                "Scalar": rounded(scalar.value),
                 "ActuatorType": scalar.kind,
             })
         })
@@ -79,7 +86,7 @@ pub fn linear_cmd(id: u32, device: u32, strokes: &[Stroke]) -> String {
             json!({
                 "Index": stroke.index,
                 "Duration": stroke.duration_ms,
-                "Position": (stroke.position * 10_000.0).round() / 10_000.0,
+                "Position": rounded(stroke.position),
             })
         })
         .collect();
