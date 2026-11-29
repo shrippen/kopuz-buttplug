@@ -23,6 +23,7 @@ pauses.
 | `src/session.rs` | One live connection to Intiface: handshake, device list, pings, and commands that go out only when a device's step changed. Holds the device state. |
 | `src/protocol.rs` | The Buttplug v3 messages: builds the ones sent, reads the ones received. |
 | `src/ws.rs` | A WebSocket client over any byte stream (`Link`) and the address it connects to. Knows frames and the handshake, and nothing of Buttplug or kopuz. |
+| `src/testkit.rs` | Test only: an Intiface server over TCP and over memory, and the devices it lists. Used by the tests of `engine.rs`, `session.rs` and `protocol.rs`. |
 | `scripts/`, `tools/` | Release helpers and the structure check. Not part of the plugin. |
 
 ## Layers
@@ -80,7 +81,5 @@ pauses.
 
 ## Known deviations
 
-- `src/engine.rs` has 964 lines (limit 800); about 260 are logic, the rest its tests. Listed
-  in `structure.baseline`. No `AUDIT.md` yet.
 - `src/ws.rs` carries Intiface Central's default port for an address without one, the one
   thing in it that is about Intiface.

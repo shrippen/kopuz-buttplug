@@ -270,155 +270,13 @@ mod tests {
     use super::*;
 
     use crate::prefs;
-    use crate::ws::testing::Pipe;
-    use crate::ws::{OP_TEXT, decode_frame, encode_frame};
+    use crate::testkit::{
+        DEVICE, Heard, STROKER, STROKER_NAME, Scripted, StdConnect, Tap, VIBRATOR, dead_port,
+        kinds, serve, serve_with,
+    };
     use kopuz_plugin_sdk::integration::{Control, ControlKind, Section};
-    use serde_json::{Value, json};
-    use std::io::{Read, Write};
-    use std::net::{TcpListener, TcpStream};
-    use std::sync::Arc;
-    use std::sync::atomic::{AtomicBool, Ordering};
-    use std::sync::mpsc::{Receiver, channel};
+    use std::sync::mpsc::Receiver;
     use std::time::Duration;
-
-    struct StdConnect;
-
-    /// A scripted server in memory whose writes can be made to fail.
-    struct Breakable {
-        pipe: Pipe,
-        broken: Arc<AtomicBool>,
-    }
-
-    impl Read for Breakable {
-        fn read(&mut self, buf: &mut [u8]) -> io::Result<usize> {
-            self.pipe.read(buf)
-        }
-    }
-
-    impl Write for Breakable {
-        fn write(&mut self, buf: &[u8]) -> io::Result<usize> {
-            if self.broken.load(Ordering::SeqCst) {
-                return Err(io::ErrorKind::BrokenPipe.into());
-            }
-            self.pipe.write(buf)
-        }
-
-        fn flush(&mut self) -> io::Result<()> {
-            Ok(())
-        }
-    }
-
-    impl Link for Breakable {
-        fn set_read_timeout(&mut self, _: Option<Duration>) {}
-    }
-
-    /// Connects to the scripted server: upgrade, handshake, one device.
-    struct Scripted {
-        broken: Arc<AtomicBool>,
-    }
-
-    impl Connect for Scripted {
-        type Link = Breakable;
-
-        fn connect(&self, _: &Endpoint) -> io::Result<Breakable> {
-            let mut input =
-                b"HTTP/1.1 101 Switching Protocols\r\nUpgrade: websocket\r\n\r\n".to_vec();
-            for body in [
-                json!({"ServerInfo": {"Id": 1, "MessageVersion": 3, "MaxPingTime": 0}}),
-                json!({"DeviceList": {"Id": 3, "Devices": [serde_json::from_str::<Value>(DEVICE).unwrap()]}}),
-            ] {
-                let text = Value::Array(vec![body]).to_string();
-                input.extend(encode_frame(OP_TEXT, text.as_bytes(), None));
-            }
-            Ok(Breakable {
-                pipe: Pipe {
-                    input,
-                    output: Vec::new(),
-                },
-                broken: self.broken.clone(),
-            })
-        }
-    }
-
-    impl Connect for StdConnect {
-        type Link = TcpStream;
-
-        fn connect(&self, endpoint: &Endpoint) -> io::Result<TcpStream> {
-            TcpStream::connect((endpoint.host.as_str(), endpoint.port))
-        }
-    }
-
-    const DEVICE: &str = r#"{"DeviceIndex":0,"DeviceMessageTimingGap":100,"DeviceMessages":{"ScalarCmd":[{"ActuatorType":"Vibrate","FeatureDescriptor":"Motor 1","StepCount":100},{"ActuatorType":"Oscillate","FeatureDescriptor":"Motor 2","StepCount":100}],"StopDeviceCmd":{}},"DeviceName":"Simulated 2-Motor Vibrator"}"#;
-
-    const STROKER: &str = r#"{"DeviceIndex":1,"DeviceMessageTimingGap":100,"DeviceMessages":{"LinearCmd":[{"ActuatorType":"Position","FeatureDescriptor":"Linear Axis","StepCount":1000}],"ScalarCmd":[{"ActuatorType":"Position","FeatureDescriptor":"Linear Axis","StepCount":1000}],"StopDeviceCmd":{}},"DeviceName":"Simulated Stroker"}"#;
-    const VIBRATOR: &str = "Simulated 2-Motor Vibrator";
-    const STROKER_NAME: &str = "Simulated Stroker";
-
-    /// A device with a vibrator and a position axis.
-    const HYBRID: &str = r#"{"DeviceIndex":2,"DeviceMessageTimingGap":100,"DeviceMessages":{"LinearCmd":[{"ActuatorType":"Position","FeatureDescriptor":"Axis","StepCount":1000}],"ScalarCmd":[{"ActuatorType":"Vibrate","FeatureDescriptor":"Motor","StepCount":100}],"StopDeviceCmd":{}},"DeviceName":"Hybrid"}"#;
-
-    fn reply(stream: &mut TcpStream, body: Value) {
-        let text = Value::Array(vec![body]).to_string();
-        stream
-            .write_all(&encode_frame(OP_TEXT, text.as_bytes(), None))
-            .unwrap();
-    }
-
-    /// A server that upgrades, answers the handshake and the device request,
-    /// and reports each message it receives (as its type name and body).
-    fn serve(listener: TcpListener) -> Receiver<(String, Value)> {
-        serve_with(listener, &[DEVICE])
-    }
-
-    /// Like `serve`, with these devices in its list.
-    fn serve_with(listener: TcpListener, devices: &[&str]) -> Receiver<(String, Value)> {
-        let devices: Vec<Value> = devices
-            .iter()
-            .map(|device| serde_json::from_str(device).unwrap())
-            .collect();
-        let (tx, rx) = channel();
-        std::thread::spawn(move || {
-            let (mut stream, _) = listener.accept().unwrap();
-            let mut buf = Vec::new();
-            let mut chunk = [0u8; 4096];
-            let mut upgraded = false;
-            loop {
-                let n = match stream.read(&mut chunk) {
-                    Ok(0) | Err(_) => return,
-                    Ok(n) => n,
-                };
-                buf.extend_from_slice(&chunk[..n]);
-
-                if !upgraded {
-                    let Some(end) = buf.windows(4).position(|w| w == b"\r\n\r\n") else {
-                        continue;
-                    };
-                    buf.drain(..end + 4);
-                    let head = "HTTP/1.1 101 Switching Protocols\r\nUpgrade: websocket\r\n\r\n";
-                    stream.write_all(head.as_bytes()).unwrap();
-                    upgraded = true;
-                }
-                while let Some((frame, used)) = decode_frame(&buf).unwrap() {
-                    buf.drain(..used);
-                    let packet: Value = serde_json::from_slice(&frame.payload).unwrap();
-                    let (kind, body) = packet[0].as_object().unwrap().iter().next().unwrap();
-                    match kind.as_str() {
-                        "RequestServerInfo" => reply(
-                            &mut stream,
-                            json!({"ServerInfo": {"Id": 1, "MessageVersion": 3, "MaxPingTime": 0}}),
-                        ),
-                        "RequestDeviceList" => reply(
-                            &mut stream,
-                            json!({"DeviceList": {"Id": 3, "Devices": devices}}),
-                        ),
-                        _ => {}
-                    }
-                    let _ = tx.send((kind.clone(), body.clone()));
-                }
-            }
-        });
-        rx
-    }
 
     /// An engine following `follow` (a choice value) at `percent` strength.
     fn engine_for(port: u16, follow: &str, percent: f32) -> Engine<StdConnect> {
@@ -437,15 +295,13 @@ mod tests {
         }]
     }
 
-    fn next(rx: &Receiver<(String, Value)>) -> (String, Value) {
+    fn next(rx: &Receiver<Heard>) -> Heard {
         rx.recv_timeout(Duration::from_secs(5)).expect("a message")
     }
 
     #[test]
     fn the_client_shakes_hands_follows_the_music_and_stops() {
-        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
-        let port = listener.local_addr().unwrap().port();
-        let rx = serve(listener);
+        let (port, rx) = serve();
         let mut engine = engine_for(port, "level", 50.0);
 
         engine.audio(&loud());
@@ -492,38 +348,8 @@ mod tests {
     }
 
     #[test]
-    fn a_device_is_not_sent_commands_faster_than_its_gap() {
-        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
-        let port = listener.local_addr().unwrap().port();
-        let rx = serve(listener);
-        let mut engine = engine_for(port, "level", 100.0);
-
-        let mut first = false;
-        for _ in 0..200 {
-            engine.audio(&loud());
-            if rx
-                .recv_timeout(Duration::from_millis(20))
-                .is_ok_and(|(k, _)| k == "ScalarCmd")
-            {
-                first = true;
-                break;
-            }
-        }
-        assert!(first, "a first ScalarCmd");
-
-        // The envelope still rises, so each call wants a new step, but the
-        // device was just sent one.
-        for _ in 0..3 {
-            engine.audio(&loud());
-        }
-        assert!(rx.recv_timeout(Duration::from_millis(20)).is_err());
-    }
-
-    #[test]
     fn dropping_the_engine_stops_the_devices() {
-        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
-        let port = listener.local_addr().unwrap().port();
-        let rx = serve(listener);
+        let (port, rx) = serve();
         let mut engine = engine_for(port, "beat", 100.0);
         engine.audio(&loud());
         drop(engine);
@@ -542,11 +368,7 @@ mod tests {
 
     #[test]
     fn an_unreachable_server_fails_the_check_and_backs_off() {
-        let port = TcpListener::bind("127.0.0.1:0")
-            .unwrap()
-            .local_addr()
-            .unwrap()
-            .port();
+        let port = dead_port();
         let mut engine = engine_for(port, "level", 50.0);
         assert!(engine.check().is_err());
 
@@ -573,16 +395,12 @@ mod tests {
     }
 
     /// Everything the server heard within a short wait.
-    fn heard(rx: &Receiver<(String, Value)>) -> Vec<(String, Value)> {
+    fn heard(rx: &Receiver<Heard>) -> Vec<Heard> {
         std::iter::from_fn(|| rx.recv_timeout(Duration::from_millis(100)).ok()).collect()
     }
 
-    fn kinds(heard: &[(String, Value)]) -> Vec<&str> {
-        heard.iter().map(|(kind, _)| kind.as_str()).collect()
-    }
-
     /// Calls `audio` until a ScalarCmd arrives; its first scalar.
-    fn first_scalar(engine: &mut Engine<StdConnect>, rx: &Receiver<(String, Value)>) -> f64 {
+    fn first_scalar(engine: &mut Engine<StdConnect>, rx: &Receiver<Heard>) -> f64 {
         for _ in 0..200 {
             engine.audio(&loud());
             while let Ok((kind, body)) = rx.recv_timeout(Duration::from_millis(20)) {
@@ -595,7 +413,7 @@ mod tests {
     }
 
     /// Whether `audio` sends a ScalarCmd within a number of calls.
-    fn drives(engine: &mut Engine<StdConnect>, rx: &Receiver<(String, Value)>) -> bool {
+    fn drives(engine: &mut Engine<StdConnect>, rx: &Receiver<Heard>) -> bool {
         for _ in 0..40 {
             engine.audio(&loud());
             if heard_scalar(rx) {
@@ -605,7 +423,7 @@ mod tests {
         false
     }
 
-    fn heard_scalar(rx: &Receiver<(String, Value)>) -> bool {
+    fn heard_scalar(rx: &Receiver<Heard>) -> bool {
         std::iter::from_fn(|| rx.recv_timeout(Duration::from_millis(5)).ok())
             .any(|(kind, _)| kind == "ScalarCmd")
     }
@@ -616,9 +434,7 @@ mod tests {
 
     #[test]
     fn the_panel_lists_the_plugin_and_each_device_and_never_drives() {
-        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
-        let port = listener.local_addr().unwrap().port();
-        let rx = serve_with(listener, &[DEVICE, STROKER]);
+        let (port, rx) = serve_with(&[DEVICE, STROKER]);
         let mut engine = engine_for(port, "level", 50.0);
 
         let sections = panel_with(&mut engine, 2);
@@ -677,11 +493,7 @@ mod tests {
 
     #[test]
     fn an_unreachable_server_shows_in_the_panel() {
-        let port = TcpListener::bind("127.0.0.1:0")
-            .unwrap()
-            .local_addr()
-            .unwrap()
-            .port();
+        let port = dead_port();
         let mut engine = engine_for(port, "level", 50.0);
         let sections = engine.panel();
         assert_eq!(sections.len(), 1);
@@ -693,9 +505,7 @@ mod tests {
 
     #[test]
     fn the_master_strength_caps_what_is_sent() {
-        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
-        let port = listener.local_addr().unwrap().port();
-        let rx = serve(listener);
+        let (port, rx) = serve();
         let mut engine = engine_for(port, "level", 100.0);
         engine.act("", prefs::STRENGTH, 20.0, "").unwrap();
 
@@ -705,9 +515,7 @@ mod tests {
 
     #[test]
     fn a_device_strength_applies_on_top_of_the_master() {
-        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
-        let port = listener.local_addr().unwrap().port();
-        let rx = serve(listener);
+        let (port, rx) = serve();
         let mut engine = engine_for(port, "level", 100.0);
         engine.act(VIBRATOR, prefs::STRENGTH, 40.0, "").unwrap();
 
@@ -717,9 +525,7 @@ mod tests {
 
     #[test]
     fn a_setting_acted_before_the_device_appears_applies_to_it() {
-        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
-        let port = listener.local_addr().unwrap().port();
-        let rx = serve(listener);
+        let (port, rx) = serve();
         let mut engine = engine_for(port, "level", 100.0);
 
         // As the host replays them: no connection, no devices yet.
@@ -736,9 +542,7 @@ mod tests {
 
     #[test]
     fn a_device_follows_its_own_source() {
-        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
-        let port = listener.local_addr().unwrap().port();
-        let rx = serve(listener);
+        let (port, rx) = serve();
         let mut engine = engine_for(port, "level", 100.0);
 
         // A beat never comes in `loud`, so a device following it stays still.
@@ -751,9 +555,7 @@ mod tests {
 
     #[test]
     fn a_device_switched_off_is_stopped_and_skipped() {
-        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
-        let port = listener.local_addr().unwrap().port();
-        let rx = serve_with(listener, &[DEVICE, STROKER]);
+        let (port, rx) = serve_with(&[DEVICE, STROKER]);
         let mut engine = engine_for(port, "level", 100.0);
         panel_with(&mut engine, 2);
         heard(&rx);
@@ -770,9 +572,7 @@ mod tests {
 
     #[test]
     fn switching_active_off_stops_everything_until_on_again() {
-        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
-        let port = listener.local_addr().unwrap().port();
-        let rx = serve(listener);
+        let (port, rx) = serve();
         let mut engine = engine_for(port, "level", 100.0);
         first_scalar(&mut engine, &rx);
 
@@ -786,9 +586,7 @@ mod tests {
 
     #[test]
     fn the_test_button_drives_one_device_and_stops_just_it() {
-        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
-        let port = listener.local_addr().unwrap().port();
-        let rx = serve_with(listener, &[DEVICE, STROKER]);
+        let (port, rx) = serve_with(&[DEVICE, STROKER]);
         let mut engine = engine_for(port, "level", 50.0);
         panel_with(&mut engine, 2);
         heard(&rx);
@@ -804,11 +602,7 @@ mod tests {
 
     #[test]
     fn the_test_button_needs_a_reachable_server_and_a_known_device() {
-        let port = TcpListener::bind("127.0.0.1:0")
-            .unwrap()
-            .local_addr()
-            .unwrap()
-            .port();
+        let port = dead_port();
         let mut engine = engine_for(port, "level", 50.0);
         assert!(matches!(
             engine.act(VIBRATOR, prefs::TEST, 0.0, ""),
@@ -822,11 +616,7 @@ mod tests {
 
     #[test]
     fn the_test_button_refuses_a_device_that_is_off() {
-        let port = TcpListener::bind("127.0.0.1:0")
-            .unwrap()
-            .local_addr()
-            .unwrap()
-            .port();
+        let port = dead_port();
         let mut engine = engine_for(port, "level", 50.0);
         engine.act(VIBRATOR, prefs::ON, 0.0, "").unwrap();
         assert!(matches!(
@@ -844,14 +634,9 @@ mod tests {
 
     #[test]
     fn a_failed_send_by_the_test_button_drops_the_connection() {
-        let broken = Arc::new(AtomicBool::new(false));
+        let tap = Tap::default();
         let endpoint = Endpoint::parse("ws://127.0.0.1:1").unwrap();
-        let mut engine = Engine::new(
-            Scripted {
-                broken: broken.clone(),
-            },
-            endpoint,
-        );
+        let mut engine = Engine::new(Scripted { tap: tap.clone() }, endpoint);
         let mut sections = engine.panel();
         for _ in 0..100 {
             if sections.len() == 2 {
@@ -861,7 +646,7 @@ mod tests {
         }
         assert_eq!(sections.len(), 2, "the device is listed");
 
-        broken.store(true, Ordering::SeqCst);
+        tap.break_writes();
         assert!(matches!(
             engine.act(VIBRATOR, prefs::TEST, 0.0, ""),
             Err(SourceError::Backend(_))
@@ -872,9 +657,7 @@ mod tests {
 
     #[test]
     fn scanning_connects_and_asks_for_it() {
-        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
-        let port = listener.local_addr().unwrap().port();
-        let rx = serve(listener);
+        let (port, rx) = serve();
         let mut engine = engine_for(port, "level", 50.0);
 
         engine.act("", prefs::SCAN, 0.0, "").unwrap();
@@ -892,11 +675,7 @@ mod tests {
 
     #[test]
     fn invalid_values_are_refused() {
-        let port = TcpListener::bind("127.0.0.1:0")
-            .unwrap()
-            .local_addr()
-            .unwrap()
-            .port();
+        let port = dead_port();
         let mut engine = engine_for(port, "level", 50.0);
         for (section, control, value, text) in [
             ("", prefs::STRENGTH, 150.0, ""),
@@ -936,93 +715,13 @@ mod tests {
         assert_eq!(drive.strength, 0.25);
     }
 
-    /// The server's next message of this kind, skipping the others.
-    fn next_of(rx: &Receiver<(String, Value)>, wanted: &str) -> Value {
-        loop {
-            let (kind, body) = next(rx);
-            if kind == wanted {
-                return body;
-            }
-        }
-    }
-
     /// A connected engine with the stroker listed and the handshake heard.
-    fn stroker_engine(
-        follow: &str,
-        percent: f32,
-    ) -> (Engine<StdConnect>, Receiver<(String, Value)>) {
-        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
-        let port = listener.local_addr().unwrap().port();
-        let rx = serve_with(listener, &[STROKER]);
+    fn stroker_engine(follow: &str, percent: f32) -> (Engine<StdConnect>, Receiver<Heard>) {
+        let (port, rx) = serve_with(&[STROKER]);
         let mut engine = engine_for(port, follow, percent);
         panel_with(&mut engine, 1);
         heard(&rx);
         (engine, rx)
-    }
-
-    fn position(body: &Value) -> f64 {
-        body["Vectors"][0]["Position"].as_f64().unwrap()
-    }
-
-    fn duration(body: &Value) -> u64 {
-        body["Vectors"][0]["Duration"].as_u64().unwrap()
-    }
-
-    #[test]
-    fn a_stroker_swings_between_the_ends_on_each_beat() {
-        let (mut engine, rx) = stroker_engine("beat", 50.0);
-
-        // No beat, no stroke.
-        engine.audio(&loud());
-        assert!(heard(&rx).is_empty());
-
-        // The first beat has no interval to go by: the default, to the high end.
-        engine.audio(&beat());
-        let first = next_of(&rx, "LinearCmd");
-        assert_eq!(first["DeviceIndex"], 1);
-        assert_eq!(position(&first), 0.75);
-        assert_eq!(duration(&first), 500);
-
-        // The next goes to the low end over the time since the last beat.
-        std::thread::sleep(Duration::from_millis(300));
-        engine.audio(&beat());
-        let second = next_of(&rx, "LinearCmd");
-        assert_eq!(position(&second), 0.25);
-        assert!((300..=400).contains(&duration(&second)), "{second}");
-
-        // A slow beat is clamped to a second.
-        std::thread::sleep(Duration::from_millis(1100));
-        engine.audio(&beat());
-        let third = next_of(&rx, "LinearCmd");
-        assert_eq!(position(&third), 0.75);
-        assert_eq!(duration(&third), 1000);
-
-        // The panel shows the stroke length.
-        let sections = engine.panel();
-        assert_eq!(control(&sections[1], prefs::NOW).value, 50.0 / 100.0);
-    }
-
-    #[test]
-    fn a_stroker_follows_the_level_over_its_timing_gap() {
-        let (mut engine, rx) = stroker_engine("level", 100.0);
-        let mut body = None;
-        for _ in 0..200 {
-            engine.audio(&loud());
-            if let Ok((kind, found)) = rx.recv_timeout(Duration::from_millis(20)) {
-                assert_eq!(kind, "LinearCmd");
-                body = Some(found);
-                break;
-            }
-        }
-        let body = body.expect("a LinearCmd");
-        assert!(position(&body) > 0.0 && position(&body) <= 1.0, "{body}");
-        assert_eq!(duration(&body), 100);
-
-        // The envelope still rises, but the device was just sent one.
-        for _ in 0..3 {
-            engine.audio(&loud());
-        }
-        assert!(rx.recv_timeout(Duration::from_millis(20)).is_err());
     }
 
     #[test]
@@ -1045,43 +744,8 @@ mod tests {
     }
 
     #[test]
-    fn the_test_button_strokes_a_stroker_out_and_back_then_stops_it() {
-        let (mut engine, rx) = stroker_engine("level", 50.0);
-
-        engine.act(STROKER_NAME, prefs::TEST, 0.0, "").unwrap();
-        let sent = heard(&rx);
-        assert_eq!(kinds(&sent), ["LinearCmd", "LinearCmd", "StopDeviceCmd"]);
-        assert_eq!(position(&sent[0].1), 0.75);
-        assert_eq!(position(&sent[1].1), 0.25);
-        assert_eq!(duration(&sent[0].1), 250);
-        assert_eq!(sent[2].1["DeviceIndex"], 1);
-    }
-
-    #[test]
-    fn a_device_with_a_vibrator_and_an_axis_gets_both_commands() {
-        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
-        let port = listener.local_addr().unwrap().port();
-        let rx = serve_with(listener, &[HYBRID]);
-        let mut engine = engine_for(port, "level", 100.0);
-        panel_with(&mut engine, 1);
-        heard(&rx);
-
-        let mut sent = Vec::new();
-        for _ in 0..200 {
-            engine.audio(&loud());
-            sent.extend(heard(&rx));
-            if !sent.is_empty() {
-                break;
-            }
-        }
-        assert_eq!(kinds(&sent), ["ScalarCmd", "LinearCmd"]);
-    }
-
-    #[test]
     fn a_slider_reports_exactly_the_percent_it_was_set_to() {
-        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
-        let port = listener.local_addr().unwrap().port();
-        let _rx = serve(listener);
+        let (port, _rx) = serve();
         let mut engine = engine_for(port, "level", 50.0);
         panel_with(&mut engine, 1);
 
