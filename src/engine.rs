@@ -601,6 +601,21 @@ mod tests {
     }
 
     #[test]
+    fn the_test_button_strokes_for_half_the_hold_each_way() {
+        let (port, rx) = serve_with(&[STROKER]);
+        let mut engine = engine_for(port, "level", 50.0);
+        panel_with(&mut engine, 1);
+        heard(&rx);
+
+        engine.act(STROKER_NAME, prefs::TEST, 0.0, "").unwrap();
+        let sent = heard(&rx);
+        let half = TEST_HOLD.as_millis() as u64 / 2;
+        assert_eq!(kinds(&sent), ["LinearCmd", "LinearCmd", "StopDeviceCmd"]);
+        assert_eq!(sent[0].1["Vectors"][0]["Duration"], half);
+        assert_eq!(sent[1].1["Vectors"][0]["Duration"], half);
+    }
+
+    #[test]
     fn the_test_button_needs_a_reachable_server_and_a_known_device() {
         let port = dead_port();
         let mut engine = engine_for(port, "level", 50.0);

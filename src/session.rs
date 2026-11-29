@@ -632,4 +632,13 @@ mod tests {
         ));
         assert_eq!(kinds(&tap.heard()), ["StopDeviceCmd"]);
     }
+
+    #[test]
+    fn a_failed_stop_after_a_refused_test_is_a_send_error() {
+        let (mut session, tap) = wired(&[]);
+        session.poll().unwrap();
+        tap.break_writes();
+
+        assert!(matches!(session.test(5, 0.5, GAP), Err(TestError::Send(_))));
+    }
 }
