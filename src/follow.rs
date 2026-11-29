@@ -51,17 +51,12 @@ const BEAT_DECAY: f32 = 0.08;
 
 pub struct Follower {
     follow: Follow,
-    cap: f32,
     value: f32,
 }
 
 impl Follower {
-    pub fn new(follow: Follow, cap: f32) -> Self {
-        Follower {
-            follow,
-            cap: cap.clamp(0.0, 1.0),
-            value: 0.0,
-        }
+    pub fn new(follow: Follow) -> Self {
+        Follower { follow, value: 0.0 }
     }
 
     pub fn reset(&mut self) {
@@ -85,14 +80,14 @@ impl Follower {
         self.value += (input - self.value) * rate;
     }
 
-    /// Takes the frames since the last call; returns the capped drive. No
+    /// Takes the frames since the last call; returns the drive. No
     /// frames count as one silent one, so the value still fades.
     pub fn feed(&mut self, samples: &[Sample]) -> f32 {
         match samples.is_empty() {
             true => self.step(&Sample::default()),
             false => samples.iter().for_each(|sample| self.step(sample)),
         }
-        (self.value * self.cap).clamp(0.0, 1.0)
+        self.value
     }
 }
 
@@ -130,9 +125,9 @@ impl Levels {
 impl Default for Followers {
     fn default() -> Self {
         Followers {
-            level: Follower::new(Follow::Level, 1.0),
-            low: Follower::new(Follow::Low, 1.0),
-            beat: Follower::new(Follow::Beat, 1.0),
+            level: Follower::new(Follow::Level),
+            low: Follower::new(Follow::Low),
+            beat: Follower::new(Follow::Beat),
         }
     }
 }
@@ -173,7 +168,7 @@ mod tests {
 
     #[test]
     fn the_level_rises_fast_and_falls_slowly() {
-        let mut follower = Follower::new(Follow::Level, 1.0);
+        let mut follower = Follower::new(Follow::Level);
         let up = follower.feed(&[loud(0.3), loud(0.3)]);
         assert!(up > 0.7, "attack was {up}");
 
@@ -184,7 +179,7 @@ mod tests {
 
     #[test]
     fn the_bass_ignores_the_overall_level() {
-        let mut follower = Follower::new(Follow::Low, 1.0);
+        let mut follower = Follower::new(Follow::Low);
         let quiet_bass = Sample {
             level: 0.9,
             low: 0.0,
@@ -196,7 +191,7 @@ mod tests {
 
     #[test]
     fn a_beat_pulses_to_full_and_fades_in_about_250_ms() {
-        let mut follower = Follower::new(Follow::Beat, 1.0);
+        let mut follower = Follower::new(Follow::Beat);
         let beat = Sample {
             level: 0.0,
             low: 0.0,
@@ -209,16 +204,6 @@ mod tests {
             frames += 1;
         }
         assert!((10..=14).contains(&frames), "faded after {frames} frames");
-    }
-
-    #[test]
-    fn the_strength_caps_the_output() {
-        let mut follower = Follower::new(Follow::Beat, 0.25);
-        let beat = Sample {
-            beat: true,
-            ..Sample::default()
-        };
-        assert_eq!(follower.feed(&[beat]), 0.25);
     }
 
     #[test]
