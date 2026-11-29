@@ -383,7 +383,8 @@ impl<L: Link> Session<L> {
     pub fn test(&mut self, index: u32, strength: f32, hold: Duration) -> Result<(), TestError> {
         let driven = self.test_drive(index, strength, hold);
         let stopped = self.stop_device(index).map_err(TestError::Send);
-        driven.and(stopped)
+        // A failed send outranks a refused drive: it must close the link.
+        stopped.and(driven)
     }
 
     fn test_drive(&mut self, index: u32, strength: f32, hold: Duration) -> Result<(), TestError> {
@@ -631,5 +632,14 @@ mod tests {
             Err(TestError::Undrivable)
         ));
         assert_eq!(kinds(&tap.heard()), ["StopDeviceCmd"]);
+    }
+
+    #[test]
+    fn a_failed_stop_after_a_refused_test_is_a_send_error() {
+        let (mut session, tap) = wired(&[]);
+        session.poll().unwrap();
+        tap.break_writes();
+
+        assert!(matches!(session.test(5, 0.5, GAP), Err(TestError::Send(_))));
     }
 }
