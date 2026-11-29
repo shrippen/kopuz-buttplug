@@ -193,17 +193,15 @@ impl<C: Connect> Engine<C> {
 
     /// Drives one device at the master times its own cap for a moment.
     fn test(&mut self, key: &str) -> Result<(), SourceError> {
-        let device = self.prefs.device(key);
-        if !self.prefs.active || !device.on {
+        let Some(value) = strength_of(&self.prefs, key) else {
             return Err(SourceError::InvalidInput(
                 "turn Active and the device on first".into(),
             ));
-        }
+        };
         if !self.connect_now() {
             return Err(Self::unreachable());
         }
 
-        let value = self.prefs.master * device.cap;
         let Some(session) = self.session.as_mut() else {
             return Err(Self::unreachable());
         };
@@ -229,14 +227,19 @@ impl<C: Connect> Engine<C> {
     }
 }
 
-/// How a device is driven now; `None` when it must not be.
-fn drive_for(prefs: &Prefs, levels: &Levels, key: &str) -> Option<Drive> {
+/// The master times a device's own cap; `None` when it must not be driven.
+fn strength_of(prefs: &Prefs, key: &str) -> Option<f32> {
     let device = prefs.device(key);
     if !prefs.active || !device.on {
         return None;
     }
+    Some(prefs.master * device.cap)
+}
+
+/// How a device is driven now; `None` when it must not be.
+fn drive_for(prefs: &Prefs, levels: &Levels, key: &str) -> Option<Drive> {
+    let strength = strength_of(prefs, key)?;
     let follow = prefs.follows(key);
-    let strength = prefs.master * device.cap;
     let beat = match (follow, levels.hit()) {
         (Follow::Beat, true) => Beat::Hit,
         (Follow::Beat, false) => Beat::Wait,
@@ -747,6 +750,28 @@ mod tests {
         assert!(matches!(
             engine.act("", prefs::SCAN, 0.0, ""),
             Err(SourceError::Backend(_))
+        ));
+    }
+
+    #[test]
+    fn the_test_button_refuses_a_device_that_is_off() {
+        let port = TcpListener::bind("127.0.0.1:0")
+            .unwrap()
+            .local_addr()
+            .unwrap()
+            .port();
+        let mut engine = engine_for(port, "level", 50.0);
+        engine.act(VIBRATOR, prefs::ON, 0.0, "").unwrap();
+        assert!(matches!(
+            engine.act(VIBRATOR, prefs::TEST, 0.0, ""),
+            Err(SourceError::InvalidInput(_))
+        ));
+
+        engine.act(VIBRATOR, prefs::ON, 1.0, "").unwrap();
+        engine.act("", prefs::ACTIVE, 0.0, "").unwrap();
+        assert!(matches!(
+            engine.act(VIBRATOR, prefs::TEST, 0.0, ""),
+            Err(SourceError::InvalidInput(_))
         ));
     }
 

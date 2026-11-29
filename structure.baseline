@@ -1,4 +1,4 @@
 # What is over a structure limit today (tools/structure-check.py). An entry may shrink,
 # never grow; a raised or new entry needs its reason in the PR. Rewrite with --update.
 # Lines: exclude<TAB>glob | path<TAB>function or - for the file<TAB>metric=value ...
-src/engine.rs	-	lines=964
+src/engine.rs	-	lines=989
