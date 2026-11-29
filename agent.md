@@ -21,10 +21,8 @@ the file in the same PR.
 
 ## Depends on kopuz
 
-- `kopuz-plugin-sdk` is pinned to a commit of the fork `shrippen/kopuz`. The live controls
-  (`controls`, `panel`, `act`, quick controls in the player) are proposed upstream
-  (Kopuz-org/kopuz #1121–#1130). Once merged, point the SDK back at `Kopuz-org/kopuz` and
-  update `Cargo.lock`.
+- `kopuz-plugin-sdk` is pinned to a commit of Kopuz-org/kopuz's master. A host API the
+  plugin needs is proposed there; once merged, move the pin and update `Cargo.lock`.
 
 ## Checks
 
