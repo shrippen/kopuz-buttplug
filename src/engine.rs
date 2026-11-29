@@ -10,7 +10,7 @@ use kopuz_plugin_sdk::integration::Section;
 use crate::follow::{Follow, Followers, Levels, Sample};
 use crate::panel::{self, Link as LinkStatus};
 use crate::prefs::{Action, Prefs};
-use crate::session::{Beat, Drive, Session};
+use crate::session::{Beat, Drive, Session, TestError};
 use crate::ws::{Endpoint, Link};
 
 /// Calls (about 50 ms each) to wait after a failure, doubling up to the max.
@@ -20,6 +20,8 @@ const BACKOFF_MAX: u32 = 600;
 const PANEL_TICKS: u32 = 4;
 /// How long a device's test button drives it.
 const TEST_HOLD: Duration = Duration::from_millis(500);
+
+const UNDRIVABLE: &str = "that device cannot be driven";
 
 pub trait Connect {
     type Link: Link;
@@ -211,7 +213,13 @@ impl<C: Connect> Engine<C> {
         };
         session
             .test(index, value, TEST_HOLD)
-            .map_err(SourceError::Backend)
+            .map_err(|error| match error {
+                TestError::Undrivable => SourceError::Backend(UNDRIVABLE.into()),
+                TestError::Send(why) => {
+                    self.fail(&why);
+                    SourceError::Backend(why)
+                }
+            })
     }
 
     /// Stops every device, for a pause or the end of the music.
@@ -262,15 +270,75 @@ mod tests {
     use super::*;
 
     use crate::prefs;
+    use crate::ws::testing::Pipe;
     use crate::ws::{OP_TEXT, decode_frame, encode_frame};
     use kopuz_plugin_sdk::integration::{Control, ControlKind, Section};
     use serde_json::{Value, json};
     use std::io::{Read, Write};
     use std::net::{TcpListener, TcpStream};
+    use std::sync::Arc;
+    use std::sync::atomic::{AtomicBool, Ordering};
     use std::sync::mpsc::{Receiver, channel};
     use std::time::Duration;
 
     struct StdConnect;
+
+    /// A scripted server in memory whose writes can be made to fail.
+    struct Breakable {
+        pipe: Pipe,
+        broken: Arc<AtomicBool>,
+    }
+
+    impl Read for Breakable {
+        fn read(&mut self, buf: &mut [u8]) -> io::Result<usize> {
+            self.pipe.read(buf)
+        }
+    }
+
+    impl Write for Breakable {
+        fn write(&mut self, buf: &[u8]) -> io::Result<usize> {
+            if self.broken.load(Ordering::SeqCst) {
+                return Err(io::ErrorKind::BrokenPipe.into());
+            }
+            self.pipe.write(buf)
+        }
+
+        fn flush(&mut self) -> io::Result<()> {
+            Ok(())
+        }
+    }
+
+    impl Link for Breakable {
+        fn set_read_timeout(&mut self, _: Option<Duration>) {}
+    }
+
+    /// Connects to the scripted server: upgrade, handshake, one device.
+    struct Scripted {
+        broken: Arc<AtomicBool>,
+    }
+
+    impl Connect for Scripted {
+        type Link = Breakable;
+
+        fn connect(&self, _: &Endpoint) -> io::Result<Breakable> {
+            let mut input =
+                b"HTTP/1.1 101 Switching Protocols\r\nUpgrade: websocket\r\n\r\n".to_vec();
+            for body in [
+                json!({"ServerInfo": {"Id": 1, "MessageVersion": 3, "MaxPingTime": 0}}),
+                json!({"DeviceList": {"Id": 3, "Devices": [serde_json::from_str::<Value>(DEVICE).unwrap()]}}),
+            ] {
+                let text = Value::Array(vec![body]).to_string();
+                input.extend(encode_frame(OP_TEXT, text.as_bytes(), None));
+            }
+            Ok(Breakable {
+                pipe: Pipe {
+                    input,
+                    output: Vec::new(),
+                },
+                broken: self.broken.clone(),
+            })
+        }
+    }
 
     impl Connect for StdConnect {
         type Link = TcpStream;
@@ -772,6 +840,34 @@ mod tests {
             engine.act(VIBRATOR, prefs::TEST, 0.0, ""),
             Err(SourceError::InvalidInput(_))
         ));
+    }
+
+    #[test]
+    fn a_failed_send_by_the_test_button_drops_the_connection() {
+        let broken = Arc::new(AtomicBool::new(false));
+        let endpoint = Endpoint::parse("ws://127.0.0.1:1").unwrap();
+        let mut engine = Engine::new(
+            Scripted {
+                broken: broken.clone(),
+            },
+            endpoint,
+        );
+        let mut sections = engine.panel();
+        for _ in 0..100 {
+            if sections.len() == 2 {
+                break;
+            }
+            sections = engine.panel();
+        }
+        assert_eq!(sections.len(), 2, "the device is listed");
+
+        broken.store(true, Ordering::SeqCst);
+        assert!(matches!(
+            engine.act(VIBRATOR, prefs::TEST, 0.0, ""),
+            Err(SourceError::Backend(_))
+        ));
+        assert!(engine.session.is_none(), "the broken connection is kept");
+        assert!(engine.wait > 0, "no backoff after the failure");
     }
 
     #[test]
