@@ -17,18 +17,18 @@ const PERCENT_PARTS: f32 = 1000.0;
 
 /// How the link to Intiface Central stands.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum Link {
+pub enum Status {
     Connected,
     Connecting,
     Unreachable,
 }
 
-impl Link {
+impl Status {
     fn text(self) -> &'static str {
         match self {
-            Link::Connected => "Connected",
-            Link::Connecting => "Connecting…",
-            Link::Unreachable => "Not reachable — start its server",
+            Status::Connected => "Connected",
+            Status::Connecting => "Connecting…",
+            Status::Unreachable => "Not reachable — start its server",
         }
     }
 }
@@ -95,7 +95,7 @@ fn choice(key: &str, label: &str, picked: &str, rest: bool, quick: Quick) -> Con
     }
 }
 
-fn plugin_section(link: Link, prefs: &Prefs) -> Section {
+fn plugin_section(connection: Status, prefs: &Prefs) -> Section {
     Section {
         key: String::new(),
         // The app already shows the integration's name above this section.
@@ -103,7 +103,7 @@ fn plugin_section(link: Link, prefs: &Prefs) -> Section {
         controls: vec![
             Control {
                 label: "Intiface Central".into(),
-                ..status(link.text())
+                ..status(connection.text())
             },
             toggle(ACTIVE, "Active", prefs.active, Quick::Yes),
             slider(STRENGTH, "Strength", prefs.master, Quick::Yes),
@@ -125,7 +125,7 @@ fn device_section(key: &str, title: &str, now: Option<f32>, prefs: &Prefs) -> Se
                     ..control(NOW, "Level", ControlKind::Meter, Quick::Yes)
                 },
                 toggle(ON, "On", device.on, Quick::No),
-                slider(STRENGTH, "Strength", device.cap, Quick::No),
+                slider(STRENGTH, "Strength", device.device_cap, Quick::No),
                 choice(FOLLOWS, "Follow", follows, true, Quick::No),
                 control(TEST, "Test", ControlKind::Button, Quick::No),
             ]
@@ -139,8 +139,8 @@ fn device_section(key: &str, title: &str, now: Option<f32>, prefs: &Prefs) -> Se
 }
 
 /// The plugin's section, then one per device Intiface knows.
-pub fn sections(link: Link, prefs: &Prefs, state: Option<&DeviceState>) -> Vec<Section> {
-    let mut sections = vec![plugin_section(link, prefs)];
+pub fn sections(connection: Status, prefs: &Prefs, state: Option<&DeviceState>) -> Vec<Section> {
+    let mut sections = vec![plugin_section(connection, prefs)];
     let Some(state) = state else {
         return sections;
     };

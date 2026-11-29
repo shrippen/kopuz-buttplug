@@ -43,7 +43,7 @@ pub enum Action {
 pub struct DevicePrefs {
     pub on: bool,
     /// A cap from 0 to 1, on top of the master.
-    pub cap: f32,
+    pub device_cap: f32,
     /// `None` follows the plugin's choice.
     pub follow: Option<Follow>,
 }
@@ -52,7 +52,7 @@ impl Default for DevicePrefs {
     fn default() -> Self {
         DevicePrefs {
             on: true,
-            cap: 1.0,
+            device_cap: 1.0,
             follow: None,
         }
     }
@@ -163,7 +163,7 @@ impl Prefs {
                     return Ok(Action::StopDevice(section.to_string()));
                 }
             }
-            STRENGTH => device.cap = fraction(value)?,
+            STRENGTH => device.device_cap = fraction(value)?,
             _ => {
                 device.follow = match text {
                     LIKE_REST => None,
@@ -193,7 +193,7 @@ mod tests {
         let mut prefs = Prefs::default();
         prefs.act("Toy", STRENGTH, 40.0, "").unwrap();
         prefs.act("Toy", FOLLOWS, 0.0, "beat").unwrap();
-        assert_eq!(prefs.device("Toy").cap, 0.4);
+        assert_eq!(prefs.device("Toy").device_cap, 0.4);
         assert_eq!(prefs.follows("Toy"), Follow::Beat);
         assert_eq!(prefs.follows("Other"), Follow::Level);
 

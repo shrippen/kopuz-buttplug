@@ -8,7 +8,7 @@ use kopuz_plugin_sdk::SourceError;
 use kopuz_plugin_sdk::integration::Section;
 
 use crate::follow::{Follow, Followers, Levels, Sample};
-use crate::panel::{self, Link as LinkStatus};
+use crate::panel::{self, Status};
 use crate::prefs::{Action, Prefs};
 use crate::session::{Beat, Drive, Session, TestError};
 use crate::ws::{Endpoint, Link};
@@ -135,13 +135,13 @@ impl<C: Connect> Engine<C> {
                 self.fail(&why);
             }
         }
-        let link = match &self.session {
-            Some(_) => LinkStatus::Connected,
-            None if self.penalty == 0 => LinkStatus::Connecting,
-            None => LinkStatus::Unreachable,
+        let connection = match &self.session {
+            Some(_) => Status::Connected,
+            None if self.penalty == 0 => Status::Connecting,
+            None => Status::Unreachable,
         };
         let state = self.session.as_ref().map(|session| &session.state);
-        panel::sections(link, &self.prefs, state)
+        panel::sections(connection, &self.prefs, state)
     }
 
     /// Takes a change from the panel.
@@ -192,7 +192,7 @@ impl<C: Connect> Engine<C> {
         }
     }
 
-    /// Drives one device at the master times its own cap for a moment.
+    /// Drives one device at the master times its own device cap for a moment.
     fn test(&mut self, key: &str) -> Result<(), SourceError> {
         let Some(value) = strength_of(&self.prefs, key) else {
             return Err(SourceError::InvalidInput(
@@ -240,7 +240,7 @@ fn strength_of(prefs: &Prefs, key: &str) -> Option<f32> {
     if !prefs.active || !device.on {
         return None;
     }
-    Some(prefs.master * device.cap)
+    Some(prefs.master * device.device_cap)
 }
 
 /// How a device is driven now; `None` when it must not be.
