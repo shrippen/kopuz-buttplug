@@ -14,9 +14,9 @@ Das Repo lässt sich gut warten. Es ist klein, jede Datei hat eine erkennbare Au
 ## Funde
 
 ### 1. Die Tests für die Verbindung zu Intiface stehen in der Datei der Steuerlogik und laufen über echte Netzwerkverbindungen
-Etwa 700 der 964 Zeilen von `engine.rs` sind Tests. Die meisten prüfen aber, was `session.rs` entscheidet: wann ein Befehl hinausgeht, wie ein Stroker auf den Takt hin- und herfährt, den Mindestabstand zwischen zwei Befehlen. `session.rs` selbst hat nur einen Test. Diese Tests starten einen nachgebauten Intiface-Server über eine echte Netzwerkverbindung und warten mit kurzen Pausen. Derselbe Aufbau aus Server öffnen, Port holen und Server starten steht 19 Mal da. Das Testgerät „Simulated Stroker“ ist in `protocol.rs` noch einmal beschrieben. Wer an der Art ändert, wie ein Gerät bewegt wird, muss deshalb in `engine.rs` suchen statt neben dem Code. Außerdem steht die Datei nur wegen dieser Tests in der Bestandsliste.
+Etwa 700 der 964 Zeilen von `engine.rs` sind Tests. Ein Teil prüft aber, was `session.rs` entscheidet: wann ein Befehl hinausgeht, wie ein Stroker auf den Takt hin- und herfährt, den Mindestabstand zwischen zwei Befehlen. `session.rs` selbst hat nur einen Test. Diese Tests starten einen nachgebauten Intiface-Server über eine echte Netzwerkverbindung und warten mit kurzen Pausen. Derselbe Aufbau aus Server öffnen, Port holen und Server starten steht 19 Mal da. Das Testgerät „Simulated Stroker“ ist in `protocol.rs` noch einmal beschrieben. Wer an der Art ändert, wie ein Gerät bewegt wird, muss deshalb in `engine.rs` suchen statt neben dem Code. Außerdem steht die Datei nur wegen dieser Tests in der Bestandsliste.
 
-Vorschlag: Den nachgebauten Server und die Testgeräte in ein gemeinsames Testmodul legen. Die Tests zum Senden nach `session.rs` verschieben, wo es geht über den schon vorhandenen Ersatz-Datenstrom ohne Netzwerk (`Pipe` in `ws.rs`). Danach liegt `engine.rs` unter 800 Zeilen, und ihr Eintrag in der Bestandsliste fällt weg.
+Vorschlag: Den nachgebauten Server und die Testgeräte in ein gemeinsames Testmodul legen. Die Tests zum Senden und den nachgebauten Server nach `session.rs` bzw. ins Testmodul verschieben, wo es geht über den schon vorhandenen Ersatz-Datenstrom ohne Netzwerk (`Pipe` in `ws.rs`). Danach liegt `engine.rs` unter 800 Zeilen, und ihr Eintrag in der Bestandsliste fällt weg.
 
 Aufwand mittel, Risiko gering (es werden nur Tests verschoben, der Programmcode bleibt gleich).
 
@@ -61,7 +61,7 @@ Beleg: `src/follow.rs:54`, `src/follow.rs:59-65`, `src/follow.rs:95`, `src/follo
 ### 6. Ein Fehler beim Senden wird je nach Weg verschieden behandelt
 Wenn Musik, Stopp, Ausschalten eines Geräts oder „Nach Geräten suchen“ beim Senden scheitert, schließt die Steuerlogik die Verbindung und wartet vor dem nächsten Versuch. Scheitert der Test-Knopf, meldet sie nur den Fehler und behält die kaputte Verbindung. Der nächste Musikbefehl scheitert dann erst noch einmal. Wer die Fehlerbehandlung ändert, muss jeden Weg einzeln kennen.
 
-Vorschlag: Auch der Test-Knopf geht bei einem Sendefehler über dieselbe Fehlerbehandlung wie „Nach Geräten suchen“.
+Vorschlag: Auch der Test-Knopf geht bei einem Sendefehler über dieselbe Fehlerbehandlung wie „Nach Geräten suchen“. Nur Sendefehler: „Gerät nicht steuerbar“ schließt die Verbindung nicht.
 
 Aufwand klein, Risiko: Für diesen Fehlerfall fehlt ein Test, er käme zuerst.
 
@@ -74,16 +74,16 @@ Vorschlag: Den Anzeigestatus z. B. `Status` nennen und die Stärken einheitlich 
 
 Aufwand klein, Risiko gering.
 
-Beleg: `src/ws.rs:28`, `src/panel.rs:20`, `src/engine.rs:11`, `src/prefs.rs:74`, `src/prefs.rs:47`, `src/session.rs:63`, `src/follow.rs:54`.
+Beleg: `src/ws.rs:28`, `src/panel.rs:20`, `src/engine.rs:11`, `src/prefs.rs:64`, `src/prefs.rs:46`, `src/session.rs:63`, `src/follow.rs:54`.
 
 ### 8. Die Buchführung über Gesendetes ist von außen beschreibbar
-Der Gerätezustand zeigt nach außen nicht nur die Geräteliste. Auch die Merklisten darüber, was zuletzt gesendet wurde, wann, und wo ein Stroker steht, sind von außen beschreibbar. Gebraucht werden sie nur in `session.rs`. `ARCHITECTURE.md` sagt, dass die Anzeige den Zustand nur liest. Der Code verhindert aber nicht, dass sie ihn ändert. Eine Änderung an der Anzeige könnte so unbemerkt bestimmen, wann Befehle hinausgehen.
+Der Gerätezustand zeigt nach außen nicht nur die Geräteliste. Auch die Merklisten darüber, was zuletzt gesendet wurde, wann, und wo ein Stroker steht, sind von außen beschreibbar. Gebraucht werden sie nur in `session.rs`. Die Anzeige bekommt den Zustand nur lesend, aber die Steuerlogik kann die Merklisten von außen ändern. Eine Änderung an der Steuerlogik könnte so unbemerkt bestimmen, wann Befehle hinausgehen.
 
 Vorschlag: Diese Merklisten nur für `session.rs` sichtbar machen. Nach den Regeln muss der Eigentümer jede Änderung der Sichtbarkeit ausdrücklich freigeben; hier wird sie enger, nicht weiter.
 
 Aufwand klein, Risiko gering.
 
-Beleg: `src/session.rs:35-47`, `src/panel.rs:148-151`.
+Beleg: `src/session.rs:35-47`, `src/session.rs:225`, `src/panel.rs:142`.
 
 ### 9. Die Rundung auf vier Stellen steht zweimal als nackte Zahl
 Stärke und Position werden vor dem Senden auf vier Nachkommastellen gerundet. Die Zahl 10 000 steht dafür an zwei Stellen ohne Namen. Wer die Genauigkeit ändert, muss beide finden.
