@@ -1,5 +1,19 @@
 # Changelog
 
+## 0.1.1 — 2026-11-29
+
+A failed test of a device no longer leaves a broken connection open, and
+the plugin builds against kopuz's own master.
+
+### Fixed
+
+- When a device's test button hits a dropped connection, the plugin now
+  reconnects as it does for the music, instead of failing once more on
+  the next command.
+
+### Note
+
+- Internal clean-up from the code audit; nothing else changes in use.
 ## 0.1.0 — 2026-11-29
 
 First release as a community plugin, out of the kopuz repository.
