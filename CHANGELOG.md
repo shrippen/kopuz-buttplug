@@ -2,8 +2,7 @@
 
 ## 0.1.1 — 2026-11-29
 
-A failed test of a device no longer leaves a broken connection open, and
-the plugin builds against kopuz's own master.
+A failed test of a device no longer leaves a broken connection open.
 
 ### Fixed
 
@@ -13,7 +12,12 @@ the plugin builds against kopuz's own master.
 
 ### Note
 
+- Needs a kopuz nightly from 2026-11-30 on: it builds against kopuz's
+  master, where the live controls it uses are now merged.
 - Internal clean-up from the code audit; nothing else changes in use.
+
+[Compare v0.1.0...v0.1.1](https://github.com/shrippen/kopuz-buttplug/compare/v0.1.0...v0.1.1)
+
 ## 0.1.0 — 2026-11-29
 
 First release as a community plugin, out of the kopuz repository.
