@@ -1,6 +1,6 @@
 id = "buttplug"
 name = "Buttplug.io"
-version = "0.1.0"
+version = "0.1.1"
 api = "0.2"
 description = "Drives devices through Intiface Central, following the loudness, the bass or the beat of the music."
 

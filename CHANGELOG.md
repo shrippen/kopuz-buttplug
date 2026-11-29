@@ -1,5 +1,23 @@
 # Changelog
 
+## 0.1.1 — 2026-11-29
+
+A failed test of a device no longer leaves a broken connection open.
+
+### Fixed
+
+- When a device's test button hits a dropped connection, the plugin now
+  reconnects as it does for the music, instead of failing once more on
+  the next command.
+
+### Note
+
+- Needs a kopuz nightly from 2026-11-30 on: it builds against kopuz's
+  master, where the live controls it uses are now merged.
+- Internal clean-up from the code audit; nothing else changes in use.
+
+[Compare v0.1.0...v0.1.1](https://github.com/shrippen/kopuz-buttplug/compare/v0.1.0...v0.1.1)
+
 ## 0.1.0 — 2026-11-29
 
 First release as a community plugin, out of the kopuz repository.
