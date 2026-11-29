@@ -6,6 +6,8 @@ mod panel;
 mod prefs;
 mod protocol;
 mod session;
+#[cfg(test)]
+mod testkit;
 mod ws;
 
 use std::cell::RefCell;

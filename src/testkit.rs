@@ -1,0 +1,220 @@
+//! Test doubles: an Intiface server over TCP and over memory, and the
+//! devices it lists.
+
+use std::io::{self, Read, Write};
+use std::net::{TcpListener, TcpStream};
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::mpsc::{Receiver, channel};
+use std::sync::{Arc, Mutex};
+use std::time::Duration;
+
+use serde_json::{Value, json};
+
+use crate::engine::Connect;
+use crate::session::Session;
+use crate::ws::testing::Pipe;
+use crate::ws::{Endpoint, Link, OP_TEXT, decode_frame, encode_frame};
+
+/// A message a client sent: its type name and body.
+pub type Heard = (String, Value);
+
+pub const DEVICE: &str = r#"{"DeviceIndex":0,"DeviceMessageTimingGap":100,"DeviceMessages":{"ScalarCmd":[{"ActuatorType":"Vibrate","FeatureDescriptor":"Motor 1","StepCount":100},{"ActuatorType":"Oscillate","FeatureDescriptor":"Motor 2","StepCount":100}],"StopDeviceCmd":{}},"DeviceName":"Simulated 2-Motor Vibrator"}"#;
+pub const VIBRATOR: &str = "Simulated 2-Motor Vibrator";
+
+pub const STROKER: &str = r#"{"DeviceIndex":1,"DeviceMessageTimingGap":100,"DeviceMessages":{"LinearCmd":[{"ActuatorType":"Position","FeatureDescriptor":"Linear Axis","StepCount":1000}],"ScalarCmd":[{"ActuatorType":"Position","FeatureDescriptor":"Linear Axis","StepCount":1000}],"StopDeviceCmd":{}},"DeviceName":"Simulated Stroker"}"#;
+pub const STROKER_NAME: &str = "Simulated Stroker";
+
+/// A device with a vibrator and a position axis.
+pub const HYBRID: &str = r#"{"DeviceIndex":2,"DeviceMessageTimingGap":100,"DeviceMessages":{"LinearCmd":[{"ActuatorType":"Position","FeatureDescriptor":"Axis","StepCount":1000}],"ScalarCmd":[{"ActuatorType":"Vibrate","FeatureDescriptor":"Motor","StepCount":100}],"StopDeviceCmd":{}},"DeviceName":"Hybrid"}"#;
+
+const UPGRADE: &str = "HTTP/1.1 101 Switching Protocols\r\nUpgrade: websocket\r\n\r\n";
+const HEAD_END: &[u8] = b"\r\n\r\n";
+const READ_CHUNK: usize = 4096;
+
+fn packet(body: Value) -> Vec<u8> {
+    let text = Value::Array(vec![body]).to_string();
+    encode_frame(OP_TEXT, text.as_bytes(), None)
+}
+
+fn server_info() -> Vec<u8> {
+    packet(json!({"ServerInfo": {"Id": 1, "MessageVersion": 3, "MaxPingTime": 0}}))
+}
+
+fn device_list(devices: &[&str]) -> Vec<u8> {
+    let devices: Vec<Value> = devices
+        .iter()
+        .map(|device| serde_json::from_str(device).unwrap())
+        .collect();
+    packet(json!({"DeviceList": {"Id": 3, "Devices": devices}}))
+}
+
+fn parse_message(payload: &[u8]) -> Heard {
+    let packet: Value = serde_json::from_slice(payload).unwrap();
+    let (kind, body) = packet[0].as_object().unwrap().iter().next().unwrap();
+    (kind.clone(), body.clone())
+}
+
+/// The kind of each message.
+pub fn kinds(heard: &[Heard]) -> Vec<&str> {
+    heard.iter().map(|(kind, _)| kind.as_str()).collect()
+}
+
+/// A port nothing listens on.
+pub fn dead_port() -> u16 {
+    let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+    listener.local_addr().unwrap().port()
+}
+
+/// A server with one simulated vibrator; see `serve_with`.
+pub fn serve() -> (u16, Receiver<Heard>) {
+    serve_with(&[DEVICE])
+}
+
+/// A server on a free port that upgrades, answers the handshake and the
+/// device request with `devices`, and reports each message it receives.
+pub fn serve_with(devices: &[&str]) -> (u16, Receiver<Heard>) {
+    let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+    let port = listener.local_addr().unwrap().port();
+    let list = device_list(devices);
+    let (tx, rx) = channel();
+    std::thread::spawn(move || {
+        let (mut stream, _) = listener.accept().unwrap();
+        let mut buf = Vec::new();
+        let mut chunk = [0u8; READ_CHUNK];
+        let mut upgraded = false;
+        loop {
+            let n = match stream.read(&mut chunk) {
+                Ok(0) | Err(_) => return,
+                Ok(n) => n,
+            };
+            buf.extend_from_slice(&chunk[..n]);
+
+            if !upgraded {
+                let Some(end) = buf.windows(HEAD_END.len()).position(|w| w == HEAD_END) else {
+                    continue;
+                };
+                buf.drain(..end + HEAD_END.len());
+                stream.write_all(UPGRADE.as_bytes()).unwrap();
+                upgraded = true;
+            }
+            while let Some((frame, used)) = decode_frame(&buf).unwrap() {
+                buf.drain(..used);
+                let (kind, body) = parse_message(&frame.payload);
+                match kind.as_str() {
+                    "RequestServerInfo" => stream.write_all(&server_info()).unwrap(),
+                    "RequestDeviceList" => stream.write_all(&list).unwrap(),
+                    _ => {}
+                }
+                let _ = tx.send((kind, body));
+            }
+        }
+    });
+    (port, rx)
+}
+
+/// Connects over TCP, as the plugin does in the host.
+pub struct StdConnect;
+
+impl Connect for StdConnect {
+    type Link = TcpStream;
+
+    fn connect(&self, endpoint: &Endpoint) -> io::Result<TcpStream> {
+        TcpStream::connect((endpoint.host.as_str(), endpoint.port))
+    }
+}
+
+/// What a test sees of a `Wire`: what the client wrote, and a switch that
+/// makes its writes fail.
+#[derive(Clone, Default)]
+pub struct Tap {
+    broken: Arc<AtomicBool>,
+    written: Arc<Mutex<Vec<u8>>>,
+}
+
+impl Tap {
+    pub fn break_writes(&self) {
+        self.broken.store(true, Ordering::SeqCst);
+    }
+
+    /// The messages written since the last call.
+    pub fn heard(&self) -> Vec<Heard> {
+        let mut written = self.written.lock().unwrap();
+        if written.starts_with(b"GET ") {
+            let end = written.windows(HEAD_END.len()).position(|w| w == HEAD_END);
+            written.drain(..end.expect("a whole head") + HEAD_END.len());
+        }
+        let mut heard = Vec::new();
+        while let Some((frame, used)) = decode_frame(&written).unwrap() {
+            written.drain(..used);
+            heard.push(parse_message(&frame.payload));
+        }
+        heard
+    }
+}
+
+/// A server in memory: it has already said what a server says (upgrade,
+/// handshake, `devices`); what the client writes goes to the `Tap`.
+pub struct Wire {
+    pipe: Pipe,
+    tap: Tap,
+}
+
+impl Wire {
+    fn new(devices: &[&str], tap: Tap) -> Wire {
+        let mut input = UPGRADE.as_bytes().to_vec();
+        input.extend(server_info());
+        input.extend(device_list(devices));
+        let pipe = Pipe {
+            input,
+            output: Vec::new(),
+        };
+        Wire { pipe, tap }
+    }
+}
+
+impl Read for Wire {
+    fn read(&mut self, buf: &mut [u8]) -> io::Result<usize> {
+        self.pipe.read(buf)
+    }
+}
+
+impl Write for Wire {
+    fn write(&mut self, buf: &[u8]) -> io::Result<usize> {
+        if self.tap.broken.load(Ordering::SeqCst) {
+            return Err(io::ErrorKind::BrokenPipe.into());
+        }
+        self.tap.written.lock().unwrap().extend_from_slice(buf);
+        Ok(buf.len())
+    }
+
+    fn flush(&mut self) -> io::Result<()> {
+        Ok(())
+    }
+}
+
+impl Link for Wire {
+    fn set_read_timeout(&mut self, _: Option<Duration>) {}
+}
+
+/// Connects to a `Wire` listing `DEVICE`, each time anew.
+pub struct Scripted {
+    pub tap: Tap,
+}
+
+impl Connect for Scripted {
+    type Link = Wire;
+
+    fn connect(&self, _: &Endpoint) -> io::Result<Wire> {
+        Ok(Wire::new(&[DEVICE], self.tap.clone()))
+    }
+}
+
+/// A session over a `Wire` listing `devices`, its handshake already heard.
+/// The device list is read by the session's first `poll` or `drive`.
+pub fn wired(devices: &[&str]) -> (Session<Wire>, Tap) {
+    let tap = Tap::default();
+    let endpoint = Endpoint::parse("ws://127.0.0.1:1").unwrap();
+    let session = Session::open(Wire::new(devices, tap.clone()), &endpoint, 1).unwrap();
+    tap.heard();
+    (session, tap)
+}

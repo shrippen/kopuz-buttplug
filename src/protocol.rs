@@ -221,6 +221,8 @@ pub fn parse(text: &str) -> Vec<Incoming> {
 mod tests {
     use super::*;
 
+    use crate::testkit::STROKER;
+
     #[test]
     fn the_handshake_names_the_client_and_version() {
         let sent: Value = serde_json::from_str(&handshake(1)).unwrap();
@@ -302,7 +304,6 @@ mod tests {
     }
 
     const TWO_MOTOR: &str = r#"[{"DeviceAdded":{"DeviceIndex":3,"DeviceMessageTimingGap":100,"DeviceMessages":{"ScalarCmd":[{"ActuatorType":"Vibrate","FeatureDescriptor":"Motor 1","StepCount":100},{"ActuatorType":"Vibrate","FeatureDescriptor":"Motor 2","StepCount":100}],"StopDeviceCmd":{}},"DeviceName":"Simulated 2-Motor Vibrator","Id":0}}]"#;
-    const STROKER: &str = r#"[{"DeviceAdded":{"DeviceIndex":1,"DeviceMessageTimingGap":100,"DeviceMessages":{"LinearCmd":[{"ActuatorType":"Position","FeatureDescriptor":"Linear Axis","StepCount":1000}],"ScalarCmd":[{"ActuatorType":"Position","FeatureDescriptor":"Linear Axis","StepCount":1000}],"StopDeviceCmd":{}},"DeviceName":"Simulated Stroker","Id":0}}]"#;
 
     #[test]
     fn a_two_motor_device_gets_both_actuators_and_its_gap() {
@@ -319,7 +320,8 @@ mod tests {
 
     #[test]
     fn a_stroker_has_an_axis_and_no_scalar_actuator() {
-        let [Incoming::DeviceAdded(device)] = &parse(STROKER)[..] else {
+        let added = format!(r#"[{{"DeviceAdded":{STROKER}}}]"#);
+        let [Incoming::DeviceAdded(device)] = &parse(&added)[..] else {
             panic!("one added device");
         };
         assert!(device.actuators.is_empty());
