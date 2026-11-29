@@ -751,6 +751,28 @@ mod tests {
     }
 
     #[test]
+    fn the_test_button_refuses_a_device_that_is_off() {
+        let port = TcpListener::bind("127.0.0.1:0")
+            .unwrap()
+            .local_addr()
+            .unwrap()
+            .port();
+        let mut engine = engine_for(port, "level", 50.0);
+        engine.act(VIBRATOR, prefs::ON, 0.0, "").unwrap();
+        assert!(matches!(
+            engine.act(VIBRATOR, prefs::TEST, 0.0, ""),
+            Err(SourceError::InvalidInput(_))
+        ));
+
+        engine.act(VIBRATOR, prefs::ON, 1.0, "").unwrap();
+        engine.act("", prefs::ACTIVE, 0.0, "").unwrap();
+        assert!(matches!(
+            engine.act(VIBRATOR, prefs::TEST, 0.0, ""),
+            Err(SourceError::InvalidInput(_))
+        ));
+    }
+
+    #[test]
     fn scanning_connects_and_asks_for_it() {
         let listener = TcpListener::bind("127.0.0.1:0").unwrap();
         let port = listener.local_addr().unwrap().port();
