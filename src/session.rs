@@ -196,18 +196,12 @@ impl DeviceState {
         let high = !was_high.unwrap_or(false);
         self.beating.insert(device.index, (now, high));
 
-        let half = f64::from(strength) / 2.0;
-        let position = if high { MIDDLE + half } else { MIDDLE - half };
-        let mut strokes = Vec::new();
+        let (top, bottom) = stroke_ends(strength);
+        let position = if high { top } else { bottom };
         for axis in &device.axes {
             self.axes.insert((device.index, axis.index), strength);
-            strokes.push(Stroke {
-                index: axis.index,
-                position,
-                duration_ms,
-            });
         }
-        strokes
+        axis_strokes(device, position, duration_ms)
     }
 
     /// Whether the device's timing gap has passed since its last command.
@@ -398,17 +392,9 @@ impl<L: Link> Session<L> {
 
         let half = hold / 2;
         let duration_ms = half.as_millis() as u32;
-        let half_stroke = f64::from(strength) / 2.0;
-        for position in [MIDDLE + half_stroke, MIDDLE - half_stroke] {
-            let strokes: Vec<Stroke> = device
-                .axes
-                .iter()
-                .map(|axis| Stroke {
-                    index: axis.index,
-                    position,
-                    duration_ms,
-                })
-                .collect();
+        let (top, bottom) = stroke_ends(strength);
+        for position in [top, bottom] {
+            let strokes = axis_strokes(&device, position, duration_ms);
             self.send_strokes(index, &strokes)?;
             std::thread::sleep(half);
         }
@@ -420,6 +406,26 @@ impl<L: Link> Session<L> {
         let stop = protocol::stop_all(self.take_id());
         self.send(&stop)
     }
+}
+
+/// The two ends of a stroke as long as `strength`, centred on `MIDDLE`:
+/// (high, low).
+fn stroke_ends(strength: f32) -> (f64, f64) {
+    let half = f64::from(strength) / 2.0;
+    (MIDDLE + half, MIDDLE - half)
+}
+
+/// One stroke per axis of `device`, all to `position`.
+fn axis_strokes(device: &Device, position: f64, duration_ms: u32) -> Vec<Stroke> {
+    device
+        .axes
+        .iter()
+        .map(|axis| Stroke {
+            index: axis.index,
+            position,
+            duration_ms,
+        })
+        .collect()
 }
 
 fn wait_for_info<L: Link>(socket: &mut WebSocket<L>) -> Result<u32, String> {
