@@ -10,7 +10,7 @@ use kopuz_plugin_sdk::integration::Section;
 use crate::follow::{Follow, Followers, Levels, Sample};
 use crate::panel::{self, Link as LinkStatus};
 use crate::prefs::{Action, Prefs};
-use crate::session::{Beat, Drive, Session};
+use crate::session::{Beat, Drive, Session, TestError};
 use crate::ws::{Endpoint, Link};
 
 /// Calls (about 50 ms each) to wait after a failure, doubling up to the max.
@@ -20,6 +20,8 @@ const BACKOFF_MAX: u32 = 600;
 const PANEL_TICKS: u32 = 4;
 /// How long a device's test button drives it.
 const TEST_HOLD: Duration = Duration::from_millis(500);
+
+const UNDRIVABLE: &str = "that device cannot be driven";
 
 pub trait Connect {
     type Link: Link;
@@ -211,7 +213,13 @@ impl<C: Connect> Engine<C> {
         };
         session
             .test(index, value, TEST_HOLD)
-            .map_err(SourceError::Backend)
+            .map_err(|error| match error {
+                TestError::Undrivable => SourceError::Backend(UNDRIVABLE.into()),
+                TestError::Send(why) => {
+                    self.fail(&why);
+                    SourceError::Backend(why)
+                }
+            })
     }
 
     /// Stops every device, for a pause or the end of the music.

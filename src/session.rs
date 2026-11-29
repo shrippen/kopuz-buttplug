@@ -211,6 +211,14 @@ impl DeviceState {
     }
 }
 
+/// Why a device's test did not complete.
+pub enum TestError {
+    /// The device has nothing to drive.
+    Undrivable,
+    /// The connection failed.
+    Send(String),
+}
+
 pub struct Session<L: Link> {
     socket: WebSocket<L>,
     next_id: u32,
@@ -371,26 +379,28 @@ impl<L: Link> Session<L> {
     /// Drives one device at `strength` for `hold`, then stops it; the stop
     /// goes out even when the drive failed. An axis strokes out and back, each
     /// in half of `hold`.
-    pub fn test(&mut self, index: u32, strength: f32, hold: Duration) -> Result<(), String> {
+    pub fn test(&mut self, index: u32, strength: f32, hold: Duration) -> Result<(), TestError> {
         let driven = self.test_drive(index, strength, hold);
-        let stopped = self.stop_device(index);
+        let stopped = self.stop_device(index).map_err(TestError::Send);
         driven.and(stopped)
     }
 
-    fn test_drive(&mut self, index: u32, strength: f32, hold: Duration) -> Result<(), String> {
+    fn test_drive(&mut self, index: u32, strength: f32, hold: Duration) -> Result<(), TestError> {
         let Some(device) = self.state.devices.get(&index).filter(|d| d.supported()) else {
-            return Err("that device cannot be driven".to_string());
+            return Err(TestError::Undrivable);
         };
         let device = device.clone();
         let scalars = self.state.scalars(&device, strength);
-        self.send_scalars(index, &scalars)?;
+        self.send_scalars(index, &scalars)
+            .map_err(TestError::Send)?;
 
         let half = hold / 2;
         let duration_ms = half.as_millis() as u32;
         let (top, bottom) = stroke_ends(strength);
         for position in [top, bottom] {
             let strokes = axis_strokes(&device, position, duration_ms);
-            self.send_strokes(index, &strokes)?;
+            self.send_strokes(index, &strokes)
+                .map_err(TestError::Send)?;
             std::thread::sleep(half);
         }
         Ok(())
