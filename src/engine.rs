@@ -134,8 +134,7 @@ impl<C: Connect> Engine<C> {
             }
         }
         let link = match &self.session {
-            Some(session) if session.state.connected => LinkStatus::Connected,
-            Some(_) => LinkStatus::Connecting,
+            Some(_) => LinkStatus::Connected,
             None if self.penalty == 0 => LinkStatus::Connecting,
             None => LinkStatus::Unreachable,
         };

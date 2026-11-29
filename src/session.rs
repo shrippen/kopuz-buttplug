@@ -29,11 +29,9 @@ const MIDDLE: f64 = 0.5;
 /// The key of a device that names itself nothing.
 const DEFAULT_NAME: &str = "Device";
 
-/// What a panel can show: whether Intiface is connected, its devices and
-/// what was last sent to them.
+/// What a panel can show: Intiface's devices and what was last sent to them.
 #[derive(Debug, Default, Clone)]
 pub struct DeviceState {
-    pub connected: bool,
     pub devices: BTreeMap<u32, Device>,
     /// The step last sent per (device, actuator); absent means 0.
     pub sent: BTreeMap<(u32, u32), u32>,
@@ -234,10 +232,7 @@ impl<L: Link> Session<L> {
         let mut session = Session {
             socket,
             next_id: protocol::HANDSHAKE_ID + 1,
-            state: DeviceState {
-                connected: true,
-                ..DeviceState::default()
-            },
+            state: DeviceState::default(),
             ping_every: (max_ping_ms > 0)
                 .then(|| (max_ping_ms / PINGS_PER_WINDOW / CALL_MS).max(1)),
             calls: 0,
