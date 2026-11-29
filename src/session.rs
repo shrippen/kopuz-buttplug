@@ -383,7 +383,8 @@ impl<L: Link> Session<L> {
     pub fn test(&mut self, index: u32, strength: f32, hold: Duration) -> Result<(), TestError> {
         let driven = self.test_drive(index, strength, hold);
         let stopped = self.stop_device(index).map_err(TestError::Send);
-        driven.and(stopped)
+        // A failed send outranks a refused drive: it must close the link.
+        stopped.and(driven)
     }
 
     fn test_drive(&mut self, index: u32, strength: f32, hold: Duration) -> Result<(), TestError> {
