@@ -28,6 +28,11 @@ pub const STROKER_NAME: &str = "Simulated Stroker";
 pub const TWIN: &str = r#"{"DeviceIndex":7,"DeviceMessageTimingGap":100,"DeviceMessages":{"ScalarCmd":[{"ActuatorType":"Vibrate","FeatureDescriptor":"Motor 1","StepCount":100}],"StopDeviceCmd":{}},"DeviceName":"Simulated 2-Motor Vibrator"}"#;
 pub const TWIN_INDEX: u32 = 7;
 
+/// The model of `DEVICE`, with a name given in Intiface.
+pub const NAMED: &str = r#"{"DeviceIndex":8,"DeviceMessageTimingGap":100,"DeviceMessages":{"ScalarCmd":[{"ActuatorType":"Vibrate","FeatureDescriptor":"Motor 1","StepCount":100}],"StopDeviceCmd":{}},"DeviceName":"Simulated 2-Motor Vibrator","DeviceDisplayName":"Left"}"#;
+pub const NAMED_INDEX: u32 = 8;
+pub const NAMED_NAME: &str = "Left";
+
 /// A vibrator with only five steps.
 pub const COARSE: &str = r#"{"DeviceIndex":3,"DeviceMessageTimingGap":100,"DeviceMessages":{"ScalarCmd":[{"ActuatorType":"Vibrate","FeatureDescriptor":"Motor","StepCount":5}],"StopDeviceCmd":{}},"DeviceName":"Coarse"}"#;
 pub const COARSE_NAME: &str = "Coarse";

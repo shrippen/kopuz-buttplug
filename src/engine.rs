@@ -10,7 +10,7 @@ use kopuz_plugin_sdk::integration::Section;
 use crate::follow::{Follow, Followers, Sample, Trail};
 use crate::panel::{self, Status, UNREACHABLE};
 use crate::prefs::{Action, Prefs};
-use crate::session::{Beat, Drive, Session, TestError};
+use crate::session::{Beat, DeviceState, Drive, Session, TestError};
 use crate::ws::{Endpoint, Link};
 
 /// Calls (about 50 ms each) to wait after a failure, doubling up to the max.
@@ -155,7 +155,7 @@ impl<C: Connect> Engine<C> {
         let Some(session) = self.connection.ready(1) else {
             return;
         };
-        if let Err(why) = session.drive(|key| drive_for(prefs, trail, key)) {
+        if let Err(why) = session.drive(|key, models| drive_for(prefs, trail, key, models)) {
             self.fail(&why);
         }
     }
@@ -210,12 +210,13 @@ impl<C: Connect> Engine<C> {
         })
     }
 
-    /// Stops the devices of one section, if any is connected.
+    /// Stops the devices of one section that was turned off, if any is
+    /// connected, and with them those that go by its settings.
     fn stop_device(&mut self, key: &str) {
         let Some(session) = self.connection.session.as_mut() else {
             return;
         };
-        let indices = session.state.indices_of(key);
+        let indices = off_with(&self.prefs, &session.state, key);
         if let Err(why) = session.stop_devices(&indices) {
             self.fail(&why);
         }
@@ -224,7 +225,9 @@ impl<C: Connect> Engine<C> {
     /// Drives the devices of one section at the master times their own cap for
     /// a moment.
     fn test(&mut self, key: &str) -> Result<(), SourceError> {
-        let Some(value) = strength_of(&self.prefs, key) else {
+        let session = self.connection.session.as_ref();
+        let models = session.map_or_else(Vec::new, |session| session.state.models_of(key));
+        let Some(value) = strength_of(&self.prefs, key, &models) else {
             return Err(SourceError::InvalidInput(
                 "turn Active and the device on first".into(),
             ));
@@ -288,9 +291,23 @@ impl<C: Connect> Engine<C> {
     }
 }
 
+/// The devices to stop now that the section `key` is off: its own, and those
+/// with a name of their own that go by it and so are off too.
+fn off_with(prefs: &Prefs, state: &DeviceState, key: &str) -> Vec<u32> {
+    let mut indices = state.indices_of(key);
+    for (section, _) in state.groups() {
+        let models = state.models_of(section);
+        let follows = section != key && models.contains(&key);
+        if follows && !prefs.device(section, &models).on {
+            indices.extend(state.indices_of(section));
+        }
+    }
+    indices
+}
+
 /// The master times a device's own cap; `None` when it must not be driven.
-fn strength_of(prefs: &Prefs, key: &str) -> Option<f32> {
-    let device = prefs.device(key);
+fn strength_of(prefs: &Prefs, key: &str, models: &[&str]) -> Option<f32> {
+    let device = prefs.device(key, models);
     if !prefs.active || !device.on {
         return None;
     }
@@ -298,11 +315,11 @@ fn strength_of(prefs: &Prefs, key: &str) -> Option<f32> {
 }
 
 /// How a device is driven now; `None` when it must not be.
-fn drive_for(prefs: &Prefs, trail: &Trail, key: &str) -> Option<Drive> {
-    let strength = strength_of(prefs, key)?;
-    let device = prefs.device(key);
+fn drive_for(prefs: &Prefs, trail: &Trail, key: &str, models: &[&str]) -> Option<Drive> {
+    let strength = strength_of(prefs, key, models)?;
+    let device = prefs.device(key, models);
     let levels = trail.at(device.delay)?;
-    let follow = prefs.follows(key);
+    let follow = prefs.follows(key, models);
     let beat = match (follow, levels.hit()) {
         (Follow::Beat, true) => Beat::Hit,
         (Follow::Beat, false) => Beat::Wait,

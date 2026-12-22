@@ -111,8 +111,14 @@ impl Drive {
     }
 }
 
-/// A device's section key in the panel: its name.
+/// A device's section key in the panel: the name given to it in Intiface, else
+/// its model.
 fn key_of(device: &Device) -> &str {
+    device.own_name.as_deref().unwrap_or(model_of(device))
+}
+
+/// What a device calls itself.
+fn model_of(device: &Device) -> &str {
     match device.name.is_empty() {
         true => DEFAULT_NAME,
         false => &device.name,
@@ -172,8 +178,8 @@ impl Orders {
 
 impl DeviceState {
     /// The devices by section key, in the order Intiface lists them. Devices of
-    /// one name share a section: Intiface promises no lasting mark to tell them
-    /// apart by, so a limit set for one must hold for both.
+    /// one name share a section: but for a name given to it in Intiface, nothing
+    /// lasting tells them apart, so a limit set for one must hold for both.
     pub fn groups(&self) -> Vec<(&str, Vec<&Device>)> {
         let mut groups: Vec<(&str, Vec<&Device>)> = Vec::new();
         for device in self.devices.values() {
@@ -193,6 +199,20 @@ impl DeviceState {
             .filter(|device| key_of(device) == key)
             .map(|device| device.index)
             .collect()
+    }
+
+    /// The models of the devices in the section `key`, each once. For one with a
+    /// name of its own they tell where its settings were kept before.
+    pub fn models_of(&self, key: &str) -> Vec<&str> {
+        let mut models: Vec<&str> = self
+            .devices
+            .values()
+            .filter(|device| key_of(device) == key)
+            .map(model_of)
+            .collect();
+        models.sort_unstable();
+        models.dedup();
+        models
     }
 
     /// The last value sent to a device, from 0 to 1: its strongest motor,
@@ -476,12 +496,12 @@ impl<L: Link> Session<L> {
     }
 
     /// Reads the server, keeps it pinged and sends each device what
-    /// `drive_for` gives for its key (`None` leaves it alone), within its
-    /// timing gap: a command for its motors when a step changed, strokes for
+    /// `drive_for` gives for its key and the models that share it (`None` leaves
+    /// it alone), within its timing gap: a command for its motors when a step changed, strokes for
     /// its axes.
     pub fn drive(
         &mut self,
-        mut drive_for: impl FnMut(&str) -> Option<Drive>,
+        mut drive_for: impl FnMut(&str, &[&str]) -> Option<Drive>,
     ) -> Result<(), String> {
         self.drain()?;
         self.ping_if_due()?;
@@ -494,7 +514,8 @@ impl<L: Link> Session<L> {
             if !device.supported() || !ready {
                 continue;
             }
-            let Some(drive) = drive_for(key_of(&device)) else {
+            let key = key_of(&device);
+            let Some(drive) = drive_for(key, &self.state.models_of(key)) else {
                 continue;
             };
             let orders = Orders {

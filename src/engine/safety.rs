@@ -5,8 +5,8 @@ use super::*;
 
 use crate::prefs;
 use crate::testkit::{
-    COARSE, COARSE_NAME, DEVICE, Heard, NORA, NORA_NAME, ROTATOR, ROTATOR_NAME, Scripted, TWIN,
-    TWIN_INDEX, Tap, VIBRATOR, kinds, scripted_engine,
+    COARSE, COARSE_NAME, DEVICE, Heard, NAMED, NAMED_INDEX, NAMED_NAME, NORA, NORA_NAME, ROTATOR,
+    ROTATOR_NAME, Scripted, TWIN, TWIN_INDEX, Tap, VIBRATOR, kinds, scripted_engine,
 };
 use std::thread::sleep;
 
@@ -469,4 +469,44 @@ fn pressing_test_again_and_again_does_not_put_off_the_stop() {
             "{limit} %: {heard:?}"
         );
     }
+}
+
+#[test]
+fn a_device_named_in_intiface_keeps_the_limit_of_its_model_until_it_has_its_own() {
+    let (mut engine, tap) = engine_with(&[DEVICE, NAMED]);
+    engine.act(VIBRATOR, prefs::LIMIT, 20.0, "").unwrap();
+    play(&mut engine);
+    let heard = tap.heard();
+    assert_eq!(strongest(&heard, 0), Some(0.2));
+    assert_eq!(strongest(&heard, NAMED_INDEX), Some(0.2));
+
+    engine.act(NAMED_NAME, prefs::LIMIT, 30.0, "").unwrap();
+    engine.act(VIBRATOR, prefs::LIMIT, 10.0, "").unwrap();
+    sleep(GAP);
+    play(&mut engine);
+    let heard = tap.heard();
+    assert_eq!(strongest(&heard, 0), Some(0.1));
+    assert_eq!(strongest(&heard, NAMED_INDEX), Some(0.3));
+}
+
+#[test]
+fn turning_a_model_off_stops_the_named_devices_that_go_by_it() {
+    let (mut engine, tap) = engine_with(&[DEVICE, NAMED]);
+    play(&mut engine);
+    tap.heard();
+
+    engine.act(VIBRATOR, prefs::ENABLED, 0.0, "").unwrap();
+    let heard = tap.heard();
+    assert_eq!(kinds(&heard), ["StopDeviceCmd", "StopDeviceCmd"]);
+    assert_eq!(heard[1].1["DeviceIndex"], NAMED_INDEX);
+
+    // Turned on by itself, it no longer goes by the model.
+    engine.act(NAMED_NAME, prefs::ENABLED, 1.0, "").unwrap();
+    sleep(GAP);
+    play(&mut engine);
+    tap.heard();
+    engine.act(VIBRATOR, prefs::ENABLED, 0.0, "").unwrap();
+    let heard = tap.heard();
+    assert_eq!(kinds(&heard), ["StopDeviceCmd"]);
+    assert_eq!(heard[0].1["DeviceIndex"], 0);
 }

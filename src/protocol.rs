@@ -136,7 +136,10 @@ pub struct Axis {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Device {
     pub index: u32,
+    /// What it calls itself, the same for every device of a model.
     pub name: String,
+    /// The name the person gave it in Intiface.
+    pub own_name: Option<String>,
     /// The motors a `ScalarCmd` drives.
     pub actuators: Vec<Actuator>,
     /// The motors only a `RotateCmd` drives.
@@ -218,12 +221,17 @@ fn device(value: &Value) -> Option<Device> {
         })
         .collect();
     let name = value["DeviceName"].as_str().unwrap_or_default().to_string();
+    let own_name = value["DeviceDisplayName"]
+        .as_str()
+        .filter(|name| !name.trim().is_empty())
+        .map(str::to_string);
     let timing_gap_ms = value["DeviceMessageTimingGap"]
         .as_u64()
         .map_or(DEFAULT_GAP_MS, |gap| gap as u32);
     Some(Device {
         index,
         name,
+        own_name,
         actuators,
         rotators,
         axes,
@@ -323,6 +331,7 @@ mod tests {
         let expected = Device {
             index: 4,
             name: "Toy".into(),
+            own_name: None,
             actuators: vec![Actuator {
                 index: 1,
                 kind: "Vibrate".into(),
@@ -438,6 +447,25 @@ mod tests {
             { "Index": 1, "Speed": 0.3, "Clockwise": true },
         ]}}]);
         assert_eq!(sent, expected);
+    }
+
+    #[test]
+    fn a_name_given_in_intiface_is_read_and_a_blank_one_is_none() {
+        for (given, expected) in [
+            (r#""DeviceDisplayName":"Left","#, Some("Left")),
+            (r#""DeviceDisplayName":" ","#, None),
+            (r#""DeviceDisplayName":null,"#, None),
+            ("", None),
+        ] {
+            let text = format!(
+                r#"[{{"DeviceAdded":{{{given}"DeviceIndex":2,"DeviceName":"Toy","DeviceMessages":{{}}}}}}]"#
+            );
+            let [Incoming::DeviceAdded(device)] = &parse(&text)[..] else {
+                panic!("one added device");
+            };
+            assert_eq!(device.own_name.as_deref(), expected, "{given}");
+            assert_eq!(device.name, "Toy");
+        }
     }
 
     #[test]

@@ -11,6 +11,9 @@
 - Motors that only take rotation commands (RotateCmd) are driven, always
   clockwise. Before, a device with no other motor was listed as not
   supported yet; where one also vibrates, only the vibrator ran.
+- A device with a name given in Intiface Central has a section of its own,
+  so two of one model can be set apart. Until something is set there, what
+  was set for its model holds.
 - Each device has a delay of up to 500 ms, for sound that comes later than
   the movement, as over Bluetooth headphones. It is 0 until set.
 

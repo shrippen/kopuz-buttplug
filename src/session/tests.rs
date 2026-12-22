@@ -26,7 +26,7 @@ fn beat(strength: f32) -> Drive {
 
 /// `drive` with the same orders for each device.
 fn drive(session: &mut Session<impl Link>, drive: Drive) {
-    session.drive(|_| Some(drive)).unwrap();
+    session.drive(|_, _| Some(drive)).unwrap();
 }
 
 fn position(body: &Value) -> f64 {
@@ -47,6 +47,7 @@ fn device(index: u32, name: &str) -> Device {
     Device {
         index,
         name: name.into(),
+        own_name: None,
         actuators: Vec::new(),
         rotators: Vec::new(),
         axes: Vec::new(),
@@ -65,6 +66,26 @@ fn devices_sharing_a_name_share_a_section() {
     assert_eq!(state.indices_of("Toy"), [0, 1]);
     assert_eq!(state.indices_of("Device"), [3]);
     assert!(state.indices_of("Toy#1").is_empty());
+}
+
+#[test]
+fn a_device_named_in_intiface_has_a_section_of_its_own() {
+    let mut state = DeviceState::default();
+    let own = [None, Some("Left"), Some("Right"), Some("Left")];
+    for (index, own_name) in (0..).zip(own) {
+        let model = if index == 3 { "Other" } else { "Toy" };
+        let device = Device {
+            own_name: own_name.map(str::to_string),
+            ..device(index, model)
+        };
+        state.devices.insert(index, device);
+    }
+    let keys: Vec<&str> = state.groups().into_iter().map(|(key, _)| key).collect();
+    assert_eq!(keys, ["Toy", "Left", "Right"]);
+    assert_eq!(state.indices_of("Toy"), [0]);
+    assert_eq!(state.indices_of("Left"), [1, 3]);
+    assert_eq!(state.models_of("Left"), ["Other", "Toy"]);
+    assert_eq!(state.models_of("Toy"), ["Toy"]);
 }
 
 #[test]

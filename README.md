@@ -8,7 +8,10 @@ the bass or the beat of the music.
 - Each device gets its own section under **Settings → Connectivity**: on or
   off, its strength limit, its minimum, its delay, what it follows, and a
   test button. Its level is shown live. Devices with the same name share a
-  section and its limit.
+  section and its limit; give each a name in Intiface Central and it gets a
+  section of its own. A new name starts with what was set for the device's
+  model, not with what was set under another name: check its limit after
+  renaming.
 - No device gets stronger than the overall strength times its own limit,
   whatever its minimum. If that is below a device's first step, it stays
   still: a device that is only on or off needs both at 100 %.

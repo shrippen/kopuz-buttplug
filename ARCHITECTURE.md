@@ -19,7 +19,7 @@ pauses.
 | `src/engine.rs` | The plugin's logic: feeds the music in, keeps a session open, reopens it with a growing pause after an error, carries out what a control asks for. Defines `Connect`, how a connection is opened. |
 | `src/follow.rs` | Turns what the music sounds like into one strength from 0 to 1 per thing to follow, and a strength into a device step. Holds what came lately, for devices with a delay. |
 | `src/prefs.rs` | What the person set: the plugin-wide and per-device values, and what the engine must do after a change. kopuz stores and replays them. |
-| `src/panel.rs` | What kopuz draws: the plugin's own section and one per device name, from the settings and the device state. |
+| `src/panel.rs` | What kopuz draws: the plugin's own section and one per device name (the one given in Intiface, else the model), from the settings and the device state. |
 | `src/session.rs` | One live connection to Intiface: handshake, device list, pings, and commands that go out only when a device's step changed. Holds the device state. |
 | `src/protocol.rs` | The Buttplug v3 messages: builds the ones sent, reads the ones received. |
 | `src/ws.rs` | A WebSocket client over any byte stream (`Link`) and the address it connects to. Knows frames and the handshake, and nothing of Buttplug or kopuz. |

@@ -149,7 +149,7 @@ fn device_section(key: &str, devices: &[&Device], state: &DeviceState, prefs: &P
     let controls = match now {
         None => vec![status("Not supported yet")],
         Some(now) => {
-            let device = prefs.device(key);
+            let device = prefs.device(key, &state.models_of(key));
             let follows = device.follow.map_or(LIKE_REST, Follow::key);
             let mut controls = vec![
                 Control {
