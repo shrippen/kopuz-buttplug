@@ -7,7 +7,7 @@ the bass or the beat of the music.
 
 - Each device gets its own section under **Settings → Connectivity**: on or
   off, its strength limit, its minimum, its delay, what it follows, and a
-  test button. Its level is shown live. Devices with the same name share a
+  test button. Its level is shown live. Devices of the same model share a
   section and its limit; give each a name in Intiface Central and it gets a
   section of its own. A new name starts with what was set for the device's
   model, not with what was set under another name: check its limit after
