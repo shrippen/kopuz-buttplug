@@ -29,7 +29,8 @@
   the same name connects.
 - A device with few steps no longer rounds up past its limit. One whose
   first step is already stronger than the limit stays still, and its test
-  button says so.
+  button says so. A device that is only on or off therefore needs the
+  overall strength and its own at 100 %; before, 50 % was enough.
 - A device no longer starts again after a pause from music kopuz still had
   queued, and it stops when the music ends without a pause, as between two
   tracks.

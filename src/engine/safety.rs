@@ -422,3 +422,45 @@ fn a_test_that_the_limit_keeps_still_says_so() {
     assert!(why.contains("strength"), "{why}");
     assert_eq!(strongest(&tap.heard(), 3), None);
 }
+
+#[test]
+fn a_running_device_with_a_minimum_stays_on_through_quiet_music() {
+    let (mut engine, tap) = engine_with(&[DEVICE]);
+    engine.act(VIBRATOR, prefs::MINIMUM, 50.0, "").unwrap();
+    let quiet = |level| Sample {
+        level,
+        ..Sample::default()
+    };
+
+    // It starts, then the level sways between the two thresholds.
+    engine.audio(&[quiet(0.02); 10]);
+    assert!(strongest(&tap.heard(), 0) > Some(0.5));
+    for _ in 0..4 {
+        for level in [0.008, 0.016] {
+            sleep(GAP);
+            engine.audio(&[quiet(level); 20]);
+        }
+    }
+    let heard = tap.heard();
+    let off = |body: &serde_json::Value| body["Scalars"][0]["Scalar"] == 0.0;
+    assert!(!heard.is_empty());
+    assert!(heard.iter().all(|(_, body)| !off(body)), "{heard:?}");
+}
+
+#[test]
+fn a_test_of_one_device_does_not_stop_the_others() {
+    let (mut engine, tap) = engine_with(&[DEVICE, COARSE]);
+    play(&mut engine);
+    tap.heard();
+
+    // The test holds up the plugin, and the music with it.
+    engine.act(COARSE_NAME, prefs::TEST, 0.0, "").unwrap();
+    engine.tick();
+    let heard = tap.heard();
+    assert!(!kinds(&heard).contains(&"StopAllDevices"), "{heard:?}");
+
+    // Music that really ended meanwhile still stops them.
+    sleep(DRY_AFTER);
+    engine.tick();
+    assert_eq!(kinds(&tap.heard()), ["StopAllDevices"]);
+}
