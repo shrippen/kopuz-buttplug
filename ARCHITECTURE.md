@@ -24,6 +24,7 @@ pauses.
 | `src/protocol.rs` | The Buttplug v3 messages: builds the ones sent, reads the ones received. |
 | `src/ws.rs` | A WebSocket client over any byte stream (`Link`) and the address it connects to. Knows frames and the handshake, and nothing of Buttplug or kopuz. |
 | `src/testkit.rs` | Test only: an Intiface server over TCP and over memory, and the devices it lists. Used by the tests of `engine.rs`, `session.rs` and `protocol.rs`. |
+| `src/engine/tests.rs`, `src/session/tests.rs` | Test only: the tests of `engine.rs` and `session.rs`. |
 | `src/engine/safety.rs` | Test only: whatever happens, no device passes its limit and none keeps running. |
 | `scripts/`, `tools/` | Release helpers and the structure check. Not part of the plugin. |
 
