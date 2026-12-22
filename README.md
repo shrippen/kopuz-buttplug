@@ -6,12 +6,12 @@ A [kopuz](https://kopuz.moe) plugin that drives
 the bass or the beat of the music.
 
 - Each device gets its own section under **Settings → Connectivity**: on or
-  off, its strength limit, its minimum, what it follows, and a test button.
-  Its level is shown live. Devices with the same name share a section and
+  off, its strength limit, its minimum, its delay, what it follows, and a
+  test button. Its level is shown live. Devices with the same name share a section and
   its limit.
 - Active, overall strength and what to follow are also offered from the
   player.
-- Devices stop when playback pauses or stops.
+- Devices stop when playback pauses or stops, and between two tracks.
 
 ## Install
 

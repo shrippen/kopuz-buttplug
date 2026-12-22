@@ -85,11 +85,21 @@ impl Integration for Buttplug {
     }
 
     fn on_playback(&self, event: PlaybackEvent) {
-        if !matches!(event, PlaybackEvent::Paused(_) | PlaybackEvent::Stopped) {
+        let mut engine = self.engine.borrow_mut();
+        let Some(engine) = engine.as_mut() else {
             return;
+        };
+        match event {
+            PlaybackEvent::Started(_) => engine.next_track(),
+            PlaybackEvent::Resumed(_) => engine.resume(),
+            PlaybackEvent::Paused(_) | PlaybackEvent::Stopped => engine.halt(),
+            PlaybackEvent::Seeked(_) => {}
         }
+    }
+
+    fn on_tick(&self) {
         if let Some(engine) = self.engine.borrow_mut().as_mut() {
-            engine.stop();
+            engine.tick();
         }
     }
 

@@ -1,4 +1,8 @@
-//! Turns what the music sounds like into one drive value from 0 to 1.
+//! Turns what the music sounds like into one drive value from 0 to 1, now or
+//! a moment later.
+
+use std::collections::VecDeque;
+use std::time::{Duration, Instant};
 
 /// What the plugin keeps of an audio frame.
 #[derive(Debug, Clone, Copy, Default)]
@@ -142,6 +146,70 @@ impl Followers {
     }
 }
 
+/// The longest a device can be set to lag behind.
+pub const MAX_DELAY: Duration = Duration::from_millis(500);
+/// Half the time between two audio calls: levels come only once per call, so
+/// one this much too young is the closest there is.
+const HALF_CALL: Duration = Duration::from_millis(25);
+
+/// What the music gave lately, for devices that follow it with a delay.
+#[derive(Debug, Default)]
+pub struct Trail {
+    /// Oldest first; at most one that every device was past a call ago.
+    past: VecDeque<(Instant, Levels)>,
+    /// When the last call came, and the one before it.
+    now: Option<Instant>,
+    before: Option<Instant>,
+}
+
+impl Trail {
+    pub fn push(&mut self, now: Instant, levels: Levels) {
+        self.before = self.now.replace(now);
+        self.past.push_back((now, levels));
+
+        let Some(before) = self.before else {
+            return;
+        };
+        while let Some((second, _)) = self.past.get(1) {
+            if before.duration_since(*second) < MAX_DELAY {
+                break;
+            }
+            self.past.pop_front();
+        }
+    }
+
+    /// What the music gave `delay` ago; `None` while it is not that old. A beat
+    /// counts in the one call in which it comes of age, so none is lost or
+    /// felt twice.
+    pub fn at(&self, delay: Duration) -> Option<Levels> {
+        let now = self.now?;
+        let delay = delay.saturating_sub(HALF_CALL);
+        let due = |at: Instant, call: Instant| {
+            call.checked_duration_since(at)
+                .is_some_and(|age| age >= delay)
+        };
+
+        let ripe = || self.past.iter().filter(|(at, _)| due(*at, now));
+        let hit = ripe()
+            .filter(|(at, _)| self.before.is_none_or(|before| !due(*at, before)))
+            .any(|(_, levels)| levels.hit);
+        ripe()
+            .next_back()
+            .map(|(_, levels)| Levels { hit, ..*levels })
+    }
+
+    /// Whether music came once and none has for `wait`.
+    pub fn ran_dry(&self, now: Instant, wait: Duration) -> bool {
+        self.now
+            .is_some_and(|last| now.duration_since(last) >= wait)
+    }
+
+    /// Forgets everything, so nothing from before is felt later.
+    pub fn clear(&mut self) {
+        *self = Trail::default();
+    }
+}
+
 /// A level under this counts as silence for a device with a floor: a fade never
 /// quite reaches 0, and the floor would hold the device running meanwhile.
 const SILENCE: f32 = 0.02;
@@ -270,6 +338,74 @@ mod tests {
         followers.reset();
         let levels = followers.feed(&[]);
         assert!(Follow::ALL.iter().all(|follow| levels.get(*follow) == 0.0));
+    }
+
+    /// A trail fed every 50 ms, each call with its number as the level in
+    /// hundredths and a beat in call `beat`; what a device `delay` behind gets.
+    fn follow_behind(delay: Duration, calls: u32, beat: u32) -> Vec<Option<(f32, bool)>> {
+        let start = Instant::now();
+        let mut trail = Trail::default();
+        (0..calls)
+            .map(|call| {
+                let levels = Levels {
+                    values: Follow::ALL.map(|follow| (follow, call as f32 / 100.0)),
+                    hit: call == beat,
+                };
+                trail.push(start + Duration::from_millis(50) * call, levels);
+                trail
+                    .at(delay)
+                    .map(|levels| (levels.get(Follow::Level), levels.hit()))
+            })
+            .collect()
+    }
+
+    #[test]
+    fn values_and_beats_come_later_by_the_delay() {
+        for late in 0..=10 {
+            let delay = Duration::from_millis(50) * late;
+            let felt = follow_behind(delay, 30, 4);
+            for (call, felt) in felt.into_iter().enumerate() {
+                let expected = (call as u32)
+                    .checked_sub(late)
+                    .map(|from| (from as f32 / 100.0, from == 4));
+                assert_eq!(felt, expected, "{delay:?}, call {call}");
+            }
+        }
+    }
+
+    #[test]
+    fn a_beat_is_felt_once_when_calls_come_unevenly() {
+        let start = Instant::now();
+        for delay in [0, 50, 100, 150, 300, 500] {
+            let mut trail = Trail::default();
+            let mut hits = 0;
+            for (call, at) in [0, 50, 170, 175, 180, 290, 400, 410, 600, 700, 900]
+                .into_iter()
+                .enumerate()
+            {
+                let levels = Levels {
+                    values: Follow::ALL.map(|follow| (follow, 0.5)),
+                    hit: call == 2,
+                };
+                trail.push(start + Duration::from_millis(at), levels);
+                let felt = trail.at(Duration::from_millis(delay));
+                hits += u32::from(felt.is_some_and(|levels| levels.hit()));
+            }
+            assert_eq!(hits, 1, "{delay} ms");
+        }
+    }
+
+    #[test]
+    fn a_cleared_trail_holds_nothing_back() {
+        let mut trail = Trail::default();
+        let start = Instant::now();
+        assert!(!trail.ran_dry(start, Duration::ZERO));
+        trail.push(start, Followers::default().feed(&[loud(1.0)]));
+        assert!(trail.ran_dry(start + MAX_DELAY, MAX_DELAY));
+
+        trail.clear();
+        assert!(trail.at(Duration::ZERO).is_none());
+        assert!(!trail.ran_dry(start + MAX_DELAY, MAX_DELAY));
     }
 
     fn up_to(cap: f32) -> Span {

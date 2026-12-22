@@ -74,7 +74,7 @@ fn the_client_shakes_hands_follows_the_music_and_stops() {
     }
     assert!(rx.recv_timeout(Duration::from_millis(100)).is_err());
 
-    engine.stop();
+    engine.halt();
     assert_eq!(next(&rx).0, "StopAllDevices");
 }
 
@@ -193,6 +193,7 @@ fn the_panel_lists_the_plugin_and_each_device_and_never_drives() {
             prefs::ENABLED,
             prefs::LIMIT,
             prefs::MINIMUM,
+            prefs::DELAY,
             prefs::FOLLOWS,
             prefs::TEST
         ]
@@ -210,6 +211,7 @@ fn the_panel_lists_the_plugin_and_each_device_and_never_drives() {
             prefs::NOW,
             prefs::ENABLED,
             prefs::LIMIT,
+            prefs::DELAY,
             prefs::FOLLOWS,
             prefs::TEST
         ]
@@ -460,9 +462,10 @@ fn the_strength_scales_what_a_device_follows() {
     let mut prefs = Prefs::default();
     prefs.act("", prefs::STRENGTH, 25.0, "").unwrap();
     prefs.act("", prefs::FOLLOW, 0.0, "beat").unwrap();
-    let levels = Followers::default().feed(&beat());
+    let mut trail = Trail::default();
+    trail.push(Instant::now(), Followers::default().feed(&beat()));
 
-    let drive = drive_for(&prefs, &levels, "Toy").unwrap();
+    let drive = drive_for(&prefs, &trail, "Toy").unwrap();
     assert_eq!(drive.level, 1.0);
     assert_eq!(drive.strength, 0.25);
 }
@@ -491,7 +494,7 @@ fn a_stroker_is_skipped_when_off_and_stopped_by_the_buttons() {
     engine.audio(&beat());
     assert_eq!(kinds(&heard(&rx)), ["LinearCmd"]);
 
-    engine.stop();
+    engine.halt();
     assert_eq!(kinds(&heard(&rx)), ["StopAllDevices"]);
 }
 

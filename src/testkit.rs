@@ -13,7 +13,7 @@ use serde_json::{Value, json};
 use crate::engine::Connect;
 use crate::session::Session;
 use crate::ws::testing::Pipe;
-use crate::ws::{Endpoint, Link, OP_TEXT, decode_frame, encode_frame};
+use crate::ws::{Endpoint, Link, OP_CLOSE, OP_TEXT, decode_frame, encode_frame};
 
 /// A message a client sent: its type name and body.
 pub type Heard = (String, Value);
@@ -157,6 +157,17 @@ impl Tap {
         self.say(json!({"DeviceRemoved": {"Id": 0, "DeviceIndex": index}}));
     }
 
+    /// Has the server answer the message `id` with an error.
+    pub fn refuse(&self, id: &Value) {
+        self.say(json!({"Error": {"Id": id, "ErrorCode": 4, "ErrorMessage": "no answer"}}));
+    }
+
+    /// Has the server close the connection.
+    pub fn hang_up(&self) {
+        let close = encode_frame(OP_CLOSE, &[], None);
+        self.said.lock().unwrap().extend(close);
+    }
+
     fn say(&self, message: Value) {
         self.said.lock().unwrap().extend(packet(message));
     }
@@ -171,7 +182,9 @@ impl Tap {
         let mut heard = Vec::new();
         while let Some((frame, used)) = decode_frame(&written).unwrap() {
             written.drain(..used);
-            heard.push(parse_message(&frame.payload));
+            if frame.opcode == OP_TEXT {
+                heard.push(parse_message(&frame.payload));
+            }
         }
         heard
     }

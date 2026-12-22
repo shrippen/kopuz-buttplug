@@ -15,9 +15,9 @@ pauses.
 | Path | Its one task |
 |---|---|
 | `kopuz-plugin.toml` | The manifest: the one address the plugin may reach, what it listens to, the address field. |
-| `src/lib.rs` | The entry kopuz calls (open, check, audio, playback, panel, control change) and the adapter that makes kopuz's network connection usable as a plain byte stream. |
+| `src/lib.rs` | The entry kopuz calls (open, check, audio, playback, tick, panel, control change) and the adapter that makes kopuz's network connection usable as a plain byte stream. |
 | `src/engine.rs` | The plugin's logic: feeds the music in, keeps a session open, reopens it with a growing pause after an error, carries out what a control asks for. Defines `Connect`, how a connection is opened. |
-| `src/follow.rs` | Turns what the music sounds like into one strength from 0 to 1 per thing to follow, and a strength into a device step. |
+| `src/follow.rs` | Turns what the music sounds like into one strength from 0 to 1 per thing to follow, and a strength into a device step. Holds what came lately, for devices with a delay. |
 | `src/prefs.rs` | What the person set: the plugin-wide and per-device values, and what the engine must do after a change. kopuz stores and replays them. |
 | `src/panel.rs` | What kopuz draws: the plugin's own section and one per device name, from the settings and the device state. |
 | `src/session.rs` | One live connection to Intiface: handshake, device list, pings, and commands that go out only when a device's step changed. Holds the device state. |

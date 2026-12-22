@@ -2,12 +2,12 @@
 //! session open and reopens it after an error.
 
 use std::io;
-use std::time::{Duration, SystemTime, UNIX_EPOCH};
+use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 use kopuz_plugin_sdk::SourceError;
 use kopuz_plugin_sdk::integration::Section;
 
-use crate::follow::{Follow, Followers, Levels, Sample};
+use crate::follow::{Follow, Followers, Sample, Trail};
 use crate::panel::{self, Status};
 use crate::prefs::{Action, Prefs};
 use crate::session::{Beat, Drive, Session, TestError};
@@ -18,6 +18,9 @@ const BACKOFF_MIN: u32 = 40;
 const BACKOFF_MAX: u32 = 600;
 /// A panel poll comes about every 200 ms, four audio calls' worth.
 const PANEL_TICKS: u32 = 4;
+/// Music this late has stopped, whether or not kopuz said so: between two
+/// tracks it says nothing. Six audio calls' worth.
+const DRY_AFTER: Duration = Duration::from_millis(300);
 /// How long a device's test button drives it.
 const TEST_HOLD: Duration = Duration::from_millis(500);
 
@@ -29,10 +32,20 @@ pub trait Connect {
     fn connect(&self, endpoint: &Endpoint) -> io::Result<Self::Link>;
 }
 
+/// Whether kopuz plays, as far as it said.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Music {
+    Playing,
+    Halted,
+}
+
 pub struct Engine<C: Connect> {
     connector: C,
     endpoint: Endpoint,
     followers: Followers,
+    /// What the followers gave lately, for devices with a delay.
+    trail: Trail,
+    music: Music,
     prefs: Prefs,
     session: Option<Session<C::Link>>,
     /// Calls left before the next attempt to connect.
@@ -52,6 +65,8 @@ impl<C: Connect> Engine<C> {
             connector,
             endpoint,
             followers: Followers::default(),
+            trail: Trail::default(),
+            music: Music::Playing,
             prefs: Prefs::default(),
             session: None,
             wait: 0,
@@ -74,7 +89,12 @@ impl<C: Connect> Engine<C> {
 
     fn fail(&mut self, why: &str) {
         kopuz_plugin_sdk::warn!("Intiface Central: {why}");
-        self.session = None;
+        // Intiface stops the devices of a client that goes; where the
+        // connection still carries it, they are told first.
+        if let Some(mut session) = self.session.take() {
+            let _ = session.stop_all();
+        }
+        self.trail.clear();
         self.penalty = (self.penalty * 2).clamp(BACKOFF_MIN, BACKOFF_MAX);
         self.wait = self.penalty;
     }
@@ -110,18 +130,23 @@ impl<C: Connect> Engine<C> {
         }
     }
 
-    /// Drives the devices to follow `samples`.
+    /// Drives the devices to follow `samples`. After a halt it waits for the
+    /// music to go on: kopuz may still have older samples queued.
     pub fn audio(&mut self, samples: &[Sample]) {
-        let levels = self.followers.feed(samples);
+        if self.music == Music::Halted {
+            return;
+        }
+        self.trail
+            .push(Instant::now(), self.followers.feed(samples));
         if !self.ensure(1) {
             return;
         }
 
-        let prefs = &self.prefs;
+        let (prefs, trail) = (&self.prefs, &self.trail);
         let Some(session) = self.session.as_mut() else {
             return;
         };
-        if let Err(why) = session.drive(|key| drive_for(prefs, &levels, key)) {
+        if let Err(why) = session.drive(|key| drive_for(prefs, trail, key)) {
             self.fail(&why);
         }
     }
@@ -222,9 +247,35 @@ impl<C: Connect> Engine<C> {
             })
     }
 
-    /// Stops every device, for a pause or the end of the music.
-    pub fn stop(&mut self) {
+    /// The music paused or stopped.
+    pub fn halt(&mut self) {
+        self.music = Music::Halted;
+        self.stop();
+    }
+
+    /// The music goes on after a pause.
+    pub fn resume(&mut self) {
+        self.music = Music::Playing;
+    }
+
+    /// Another track began: the one before it is over, and with it what a
+    /// device still had to come.
+    pub fn next_track(&mut self) {
+        self.stop();
+        self.music = Music::Playing;
+    }
+
+    /// Stops the devices once no music comes any more.
+    pub fn tick(&mut self) {
+        if self.trail.ran_dry(Instant::now(), DRY_AFTER) {
+            self.stop();
+        }
+    }
+
+    /// Stops every device now and forgets what was still to come.
+    fn stop(&mut self) {
         self.followers.reset();
+        self.trail.clear();
         let Some(session) = self.session.as_mut() else {
             return;
         };
@@ -244,8 +295,10 @@ fn strength_of(prefs: &Prefs, key: &str) -> Option<f32> {
 }
 
 /// How a device is driven now; `None` when it must not be.
-fn drive_for(prefs: &Prefs, levels: &Levels, key: &str) -> Option<Drive> {
+fn drive_for(prefs: &Prefs, trail: &Trail, key: &str) -> Option<Drive> {
     let strength = strength_of(prefs, key)?;
+    let device = prefs.device(key);
+    let levels = trail.at(device.delay)?;
     let follow = prefs.follows(key);
     let beat = match (follow, levels.hit()) {
         (Follow::Beat, true) => Beat::Hit,
@@ -255,7 +308,7 @@ fn drive_for(prefs: &Prefs, levels: &Levels, key: &str) -> Option<Drive> {
     Some(Drive {
         level: levels.get(follow),
         strength,
-        floor: prefs.device(key).floor,
+        floor: device.floor,
         beat,
     })
 }

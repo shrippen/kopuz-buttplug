@@ -7,6 +7,8 @@
 - Each device with a motor has a minimum, for motors that do not start at
   low strengths: quiet music runs between it and the strength limit,
   silence stays off. It is 0 until set.
+- Each device has a delay of up to 500 ms, for sound that comes later than
+  the movement, as over Bluetooth headphones. It is 0 until set.
 
 ### Changed
 
@@ -20,6 +22,11 @@
   the same name connects.
 - A device with few steps no longer rounds up past its limit. One whose
   first step is already stronger than the limit stays still.
+- A device no longer starts again after a pause from music kopuz still had
+  queued, and it stops when the music ends without a pause, as between two
+  tracks.
+- A device Intiface reports an error for is stopped and left alone for two
+  seconds.
 - A stroker switched from the beat to the loudness or the bass moves to the
   new level at once, even when that equals the last stroke's length.
 

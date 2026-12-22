@@ -1,17 +1,23 @@
 //! What the panel shows: the plugin's own section and one per device.
 
+use std::time::Duration;
+
 use kopuz_plugin_sdk::integration::{ChoiceOption, Control, ControlKind, Section, Slider};
 
-use crate::follow::Follow;
+use crate::follow::{Follow, MAX_DELAY};
 use crate::prefs::{
-    ACTIVE, ENABLED, FOLLOW, FOLLOWS, LIKE_REST, LIMIT, MINIMUM, NOW, PERCENT, Prefs, SCAN, STATUS,
-    STRENGTH, TEST,
+    ACTIVE, DELAY, ENABLED, FOLLOW, FOLLOWS, LIKE_REST, LIMIT, MINIMUM, NOW, PERCENT, Prefs, SCAN,
+    STATUS, STRENGTH, TEST,
 };
 use crate::protocol::Device;
 use crate::session::DeviceState;
 
 /// Sliders move in steps of this many percent.
 const SLIDER_STEP: f32 = 5.0;
+
+/// The delay moves in steps of this many milliseconds, the time between two
+/// audio calls; the music gives nothing finer.
+const DELAY_STEP: f32 = 50.0;
 
 /// Percent is reported to this many parts, so f32 noise from the stored
 /// fraction (0.6 * 100 = 60.000004) does not show.
@@ -78,6 +84,18 @@ fn slider(key: &str, label: &str, fraction: f32, quick: Quick) -> Control {
     }
 }
 
+fn delay_slider(delay: Duration) -> Control {
+    let kind = ControlKind::Slider(Slider {
+        min: 0.0,
+        max: MAX_DELAY.as_millis() as f32,
+        step: DELAY_STEP,
+    });
+    Control {
+        value: delay.as_millis() as f32,
+        ..control(DELAY, "Delay (ms)", kind, Quick::No)
+    }
+}
+
 /// A choice of what to follow; `rest` adds "Default" first.
 fn choice(key: &str, label: &str, picked: &str, rest: bool, quick: Quick) -> Control {
     let mut options = Vec::new();
@@ -141,6 +159,7 @@ fn device_section(key: &str, devices: &[&Device], state: &DeviceState, prefs: &P
                 controls.push(slider(MINIMUM, "Minimum", device.floor, Quick::No));
             }
             controls.extend([
+                delay_slider(device.delay),
                 choice(FOLLOWS, "Follow", follows, true, Quick::No),
                 control(TEST, "Test", ControlKind::Button, Quick::No),
             ]);

@@ -11,6 +11,8 @@ use std::thread::sleep;
 
 /// Longer than the timing gap of the test devices.
 const GAP: Duration = Duration::from_millis(110);
+/// About the time between two audio calls.
+const CALL: Duration = Duration::from_millis(50);
 /// Calls until a level has settled at its loudest.
 const SETTLE: u32 = 6;
 /// Calls until a full level has faded to silence.
@@ -155,4 +157,161 @@ fn a_minimum_never_lifts_a_device_past_its_limit_or_out_of_silence() {
     engine.audio(&[Sample::default()]);
     let heard = tap.heard();
     assert_eq!(heard.last().unwrap().1["Scalars"][0]["Scalar"], 0.0);
+}
+
+/// The delay of a device whose values are still to come in the tests below.
+const LATE_MS: f32 = 300.0;
+
+/// An engine with one device on a delay, running, and louder music held back
+/// for it: a level of about 0.2 is felt, a full one is not yet.
+fn engine_holding_back() -> (TestEngine, Tap) {
+    let (mut engine, tap) = engine_with(&[DEVICE]);
+    engine.act(VIBRATOR, prefs::DELAY, LATE_MS, "").unwrap();
+
+    let soft = [Sample {
+        level: 0.1,
+        ..Sample::default()
+    }];
+    let start = Instant::now();
+    while start.elapsed() < Duration::from_millis(LATE_MS as u64) + GAP {
+        engine.audio(&soft);
+        sleep(CALL);
+    }
+    engine.audio(&loud());
+
+    let felt = strongest(&tap.heard(), 0).expect("the device runs");
+    assert!(felt < 0.4, "the loud music is felt already: {felt}");
+    (engine, tap)
+}
+
+/// Lets time pass until the music held back would have come; nothing may.
+fn assert_stays_still(engine: &mut TestEngine, tap: &Tap) {
+    let start = Instant::now();
+    while start.elapsed() < Duration::from_millis(LATE_MS as u64) + GAP {
+        engine.tick();
+        engine.panel();
+        sleep(CALL);
+    }
+    let heard = tap.heard();
+    assert_eq!(strongest(&heard, 0), None, "{heard:?}");
+}
+
+#[test]
+fn a_delayed_device_follows_by_its_delay() {
+    let (mut engine, tap) = engine_with(&[DEVICE]);
+    engine.act(VIBRATOR, prefs::DELAY, LATE_MS, "").unwrap();
+
+    let start = Instant::now();
+    while strongest(&tap.heard(), 0).is_none() {
+        assert!(start.elapsed() < Duration::from_secs(5), "never came");
+        engine.audio(&loud());
+        sleep(Duration::from_millis(5));
+    }
+    let late = start.elapsed().as_millis();
+    assert!((275..400).contains(&late), "came after {late} ms");
+}
+
+#[test]
+fn a_pause_stops_at_once_whatever_is_held_back() {
+    let (mut engine, tap) = engine_holding_back();
+    engine.halt();
+    assert_eq!(kinds(&tap.heard()), ["StopAllDevices"]);
+
+    // What kopuz still had queued changes nothing.
+    engine.audio(&loud());
+    assert_stays_still(&mut engine, &tap);
+}
+
+#[test]
+fn after_a_pause_only_new_music_is_felt() {
+    let (mut engine, tap) = engine_holding_back();
+    engine.halt();
+    tap.heard();
+
+    engine.resume();
+    sleep(GAP);
+    engine.audio(&loud());
+    assert_eq!(strongest(&tap.heard(), 0), None, "nothing is due yet");
+}
+
+#[test]
+fn the_end_of_a_track_stops_at_once_whatever_is_held_back() {
+    let (mut engine, tap) = engine_holding_back();
+    engine.next_track();
+    assert_eq!(kinds(&tap.heard()), ["StopAllDevices"]);
+    assert_stays_still(&mut engine, &tap);
+}
+
+#[test]
+fn a_gap_between_tracks_stops_without_a_word_from_kopuz() {
+    let (mut engine, tap) = engine_with(&[DEVICE]);
+    play(&mut engine);
+    tap.heard();
+
+    engine.tick();
+    assert!(tap.heard().is_empty(), "music came just now");
+
+    sleep(DRY_AFTER);
+    engine.tick();
+    engine.tick();
+    assert_eq!(kinds(&tap.heard()), ["StopAllDevices"], "stopped once");
+}
+
+#[test]
+fn switching_off_stops_at_once_whatever_is_held_back() {
+    let (mut engine, tap) = engine_holding_back();
+    engine.act(VIBRATOR, prefs::ENABLED, 0.0, "").unwrap();
+    assert_eq!(kinds(&tap.heard()), ["StopDeviceCmd"]);
+    engine.audio(&loud());
+    assert_stays_still(&mut engine, &tap);
+
+    let (mut engine, tap) = engine_holding_back();
+    engine.act("", prefs::ACTIVE, 0.0, "").unwrap();
+    assert_eq!(kinds(&tap.heard()), ["StopAllDevices"]);
+    engine.audio(&loud());
+    assert_stays_still(&mut engine, &tap);
+}
+
+#[test]
+fn a_lost_connection_stops_the_devices_and_forgets_what_is_held_back() {
+    let (mut engine, tap) = engine_holding_back();
+    tap.hang_up();
+    engine.audio(&loud());
+    assert!(engine.session.is_none());
+    let heard = tap.heard();
+    assert_eq!(kinds(&heard).last(), Some(&"StopAllDevices"), "{heard:?}");
+    assert_eq!(strongest(&heard, 0), None);
+
+    // Back again, only what plays from now on counts.
+    engine.wait = 0;
+    engine.audio(&loud());
+    assert!(engine.session.is_some());
+    assert_eq!(strongest(&tap.heard(), 0), None);
+}
+
+#[test]
+fn a_device_that_fails_is_stopped_and_rests_while_the_others_go_on() {
+    let (mut engine, tap) = engine_with(&[DEVICE, COARSE]);
+    play(&mut engine);
+    let heard = tap.heard();
+    let failed = heard
+        .iter()
+        .rfind(|(kind, body)| kind == "ScalarCmd" && body["DeviceIndex"] == 0)
+        .expect("a command");
+
+    tap.refuse(&failed.1["Id"]);
+    engine.act("", prefs::STRENGTH, 60.0, "").unwrap();
+    sleep(GAP);
+    play(&mut engine);
+    let heard = tap.heard();
+    let stop = heard.iter().find(|(kind, _)| kind == "StopDeviceCmd");
+    let stop = stop.expect("a stop");
+    assert_eq!(stop.1["DeviceIndex"], 0);
+    assert_eq!(strongest(&heard, 0), None, "it rests");
+    assert_eq!(strongest(&heard, 3), Some(0.6));
+
+    // An error about the stop itself starts nothing.
+    tap.refuse(&stop.1["Id"]);
+    engine.audio(&loud());
+    assert!(!kinds(&tap.heard()).contains(&"StopDeviceCmd"));
 }

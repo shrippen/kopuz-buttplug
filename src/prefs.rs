@@ -4,10 +4,11 @@
 //! key whether or not that device is present.
 
 use std::collections::BTreeMap;
+use std::time::Duration;
 
 use kopuz_plugin_sdk::SourceError;
 
-use crate::follow::Follow;
+use crate::follow::{Follow, MAX_DELAY};
 
 /// Control keys of the plugin's own section (key "").
 pub const ACTIVE: &str = "active";
@@ -21,6 +22,7 @@ pub const NOW: &str = "now";
 pub const ENABLED: &str = "enabled";
 pub const LIMIT: &str = "limit";
 pub const MINIMUM: &str = "minimum";
+pub const DELAY: &str = "delay";
 pub const FOLLOWS: &str = "follows";
 pub const TEST: &str = "test";
 
@@ -54,6 +56,8 @@ pub struct DevicePrefs {
     pub device_cap: f32,
     /// The least its motors run at while there is music, from 0 to 1.
     pub floor: f32,
+    /// How long after the music it moves.
+    pub delay: Duration,
     /// `None` follows the plugin's choice.
     pub follow: Option<Follow>,
 }
@@ -64,6 +68,7 @@ impl Default for DevicePrefs {
             on: true,
             device_cap: 1.0,
             floor: 0.0,
+            delay: Duration::ZERO,
             follow: None,
         }
     }
@@ -75,6 +80,7 @@ struct Stored {
     on: Option<bool>,
     device_cap: Option<f32>,
     floor: Option<f32>,
+    delay: Option<Duration>,
     /// `Some(None)` is a picked "Default".
     follow: Option<Option<Follow>>,
     old_on: Option<bool>,
@@ -118,6 +124,15 @@ fn fraction(value: f32) -> Result<f32, SourceError> {
     Ok(value / PERCENT)
 }
 
+/// A slider's milliseconds as a delay.
+fn delay_of(value: f32) -> Result<Duration, SourceError> {
+    let longest = MAX_DELAY.as_millis() as f32;
+    if !(0.0..=longest).contains(&value) {
+        return Err(invalid(&format!("a delay is from 0 to {longest} ms")));
+    }
+    Ok(Duration::from_millis(value.round() as u64))
+}
+
 fn follow_of(text: &str) -> Result<Follow, SourceError> {
     Follow::from_key(text).ok_or_else(|| invalid("that is not something to follow"))
 }
@@ -147,6 +162,7 @@ impl Prefs {
                     .fold(defaults.device_cap, f32::min)
             }),
             floor: own.floor.unwrap_or(defaults.floor),
+            delay: own.delay.unwrap_or(defaults.delay),
             follow: own
                 .follow
                 .or_else(|| old().find_map(|stored| stored.follow))
@@ -203,37 +219,39 @@ impl Prefs {
         value: f32,
         text: &str,
     ) -> Result<Action, SourceError> {
-        if !matches!(
-            control,
-            ENABLED | LIMIT | MINIMUM | FOLLOWS | TEST | OLD_ON | OLD_LIMIT
-        ) {
-            return Err(invalid("there is no such control"));
-        }
         if control == TEST {
             return Ok(Action::Test(section.to_string()));
         }
 
-        let device = self.devices.entry(section.to_string()).or_default();
+        // Kept only once the value is known to be good.
+        let mut device = self.devices.get(section).copied().unwrap_or_default();
+        device.set(control, value, text)?;
+        self.devices.insert(section.to_string(), device);
+        Ok(match (control, device.on) {
+            (ENABLED, Some(false)) => Action::StopDevice(section.to_string()),
+            _ => Action::Nothing,
+        })
+    }
+}
+
+impl Stored {
+    fn set(&mut self, control: &str, value: f32, text: &str) -> Result<(), SourceError> {
         match control {
-            ENABLED => {
-                let on = value >= 0.5;
-                device.on = Some(on);
-                if !on {
-                    return Ok(Action::StopDevice(section.to_string()));
-                }
-            }
-            LIMIT => device.device_cap = Some(fraction(value)?),
-            MINIMUM => device.floor = Some(fraction(value)?),
-            OLD_ON => device.old_on = Some(value >= 0.5),
-            OLD_LIMIT => device.old_cap = Some(fraction(value)?),
-            _ => {
-                device.follow = Some(match text {
+            ENABLED => self.on = Some(value >= 0.5),
+            LIMIT => self.device_cap = Some(fraction(value)?),
+            MINIMUM => self.floor = Some(fraction(value)?),
+            DELAY => self.delay = Some(delay_of(value)?),
+            OLD_ON => self.old_on = Some(value >= 0.5),
+            OLD_LIMIT => self.old_cap = Some(fraction(value)?),
+            FOLLOWS => {
+                self.follow = Some(match text {
                     LIKE_REST => None,
                     _ => Some(follow_of(text)?),
                 })
             }
+            _ => return Err(invalid("there is no such control")),
         }
-        Ok(Action::Nothing)
+        Ok(())
     }
 }
 
@@ -342,6 +360,9 @@ mod tests {
             ("Toy", LIMIT, 120.0, ""),
             ("Toy", OLD_LIMIT, 120.0, ""),
             ("Toy", MINIMUM, 120.0, ""),
+            ("Toy", DELAY, 501.0, ""),
+            ("Toy", DELAY, -1.0, ""),
+            ("Toy", DELAY, f32::NAN, ""),
             ("Toy", FOLLOWS, 0.0, "bogus"),
             ("Toy", "nope", 0.0, ""),
             ("Toy", STATUS, 0.0, ""),

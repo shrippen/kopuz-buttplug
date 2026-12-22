@@ -134,11 +134,17 @@ impl Device {
 
 #[derive(Debug, PartialEq, Eq)]
 pub enum Incoming {
-    ServerInfo { max_ping_ms: u32 },
+    ServerInfo {
+        max_ping_ms: u32,
+    },
     DeviceList(Vec<Device>),
     DeviceAdded(Device),
     DeviceRemoved(u32),
-    Error(String),
+    /// `id` is that of the message it answers; 0 for none.
+    Error {
+        id: u32,
+        why: String,
+    },
 }
 
 fn device(value: &Value) -> Option<Device> {
@@ -200,12 +206,13 @@ fn message(kind: &str, body: &Value) -> Option<Incoming> {
         "DeviceRemoved" => body["DeviceIndex"]
             .as_u64()
             .map(|index| Incoming::DeviceRemoved(index as u32)),
-        "Error" => Some(Incoming::Error(
-            body["ErrorMessage"]
+        "Error" => Some(Incoming::Error {
+            id: body["Id"].as_u64().unwrap_or(0) as u32,
+            why: body["ErrorMessage"]
                 .as_str()
                 .unwrap_or("unknown")
                 .to_string(),
-        )),
+        }),
         _ => None,
     }
 }
@@ -300,10 +307,16 @@ mod tests {
     #[test]
     fn removal_and_errors_parse_and_the_rest_is_skipped() {
         let text = r#"[{"DeviceRemoved":{"Id":0,"DeviceIndex":4}},{"Ok":{"Id":3}},
-            {"Error":{"Id":0,"ErrorCode":2,"ErrorMessage":"bad"}}]"#;
+            {"Error":{"Id":5,"ErrorCode":2,"ErrorMessage":"bad"}}]"#;
         assert_eq!(
             parse(text),
-            vec![Incoming::DeviceRemoved(4), Incoming::Error("bad".into())]
+            vec![
+                Incoming::DeviceRemoved(4),
+                Incoming::Error {
+                    id: 5,
+                    why: "bad".into()
+                }
+            ]
         );
         assert!(parse("not json").is_empty());
     }

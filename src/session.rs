@@ -28,6 +28,12 @@ const HALF_STEP: f32 = 0.5;
 /// Where a stroker's strokes are centred.
 const MIDDLE: f64 = 0.5;
 
+/// How long a device rests after Intiface could not drive it.
+const FAULT_REST: Duration = Duration::from_secs(2);
+/// Sent commands kept, to tell which device an error is about. Intiface
+/// answers within a few.
+const MAX_ORDERS: usize = 64;
+
 /// The key of a device that names itself nothing.
 const DEFAULT_NAME: &str = "Device";
 
@@ -287,6 +293,12 @@ pub struct Session<L: Link> {
     /// Calls between pings; `None` when the server wants none.
     ping_every: Option<u32>,
     calls: u32,
+    /// The device each of the last commands was for, by message id.
+    orders: BTreeMap<u32, u32>,
+    /// Devices Intiface could not drive that are still to be stopped.
+    faulty: Vec<u32>,
+    /// Until when a device that failed is left alone.
+    resting: BTreeMap<u32, Instant>,
 }
 
 impl<L: Link> Session<L> {
@@ -305,6 +317,9 @@ impl<L: Link> Session<L> {
             ping_every: (max_ping_ms > 0)
                 .then(|| (max_ping_ms / PINGS_PER_WINDOW / CALL_MS).max(1)),
             calls: 0,
+            orders: BTreeMap::new(),
+            faulty: Vec::new(),
+            resting: BTreeMap::new(),
         };
         let scan = protocol::start_scanning(session.take_id());
         session.send(&scan)?;
@@ -335,8 +350,33 @@ impl<L: Link> Session<L> {
             for message in protocol::parse(&text) {
                 self.apply(message);
             }
+            self.stop_faulty()?;
         }
         Ok(())
+    }
+
+    /// Stops each device a command failed for: how it runs now is unknown.
+    fn stop_faulty(&mut self) -> Result<(), String> {
+        let faulty = std::mem::take(&mut self.faulty);
+        let until = Instant::now() + FAULT_REST;
+        self.resting
+            .extend(faulty.iter().map(|index| (*index, until)));
+        self.stop_devices(&faulty)
+    }
+
+    /// Whether a device failed a moment ago.
+    fn rests(&self, index: u32, now: Instant) -> bool {
+        self.resting.get(&index).is_some_and(|until| now < *until)
+    }
+
+    /// The id of a command that drives `device`.
+    fn take_order(&mut self, device: u32) -> u32 {
+        let id = self.take_id();
+        self.orders.insert(id, device);
+        while self.orders.len() > MAX_ORDERS {
+            self.orders.pop_first();
+        }
+        id
     }
 
     fn apply(&mut self, message: Incoming) {
@@ -351,7 +391,10 @@ impl<L: Link> Session<L> {
                 self.state.devices.remove(&index);
                 self.state.forget(index);
             }
-            Incoming::Error(why) => kopuz_plugin_sdk::warn!("Intiface reported: {why}"),
+            Incoming::Error { id, why } => {
+                kopuz_plugin_sdk::warn!("Intiface reported: {why}");
+                self.faulty.extend(self.orders.remove(&id));
+            }
             Incoming::ServerInfo { .. } => {}
         }
     }
@@ -388,7 +431,8 @@ impl<L: Link> Session<L> {
         let now = Instant::now();
         let devices: Vec<Device> = self.state.devices.values().cloned().collect();
         for device in devices {
-            if !device.supported() || !self.state.gap_passed(&device, now) {
+            let ready = self.state.gap_passed(&device, now) && !self.rests(device.index, now);
+            if !device.supported() || !ready {
                 continue;
             }
             let Some(drive) = drive_for(key_of(&device)) else {
@@ -413,7 +457,7 @@ impl<L: Link> Session<L> {
         if scalars.is_empty() {
             return Ok(());
         }
-        let command = protocol::scalar_cmd(self.take_id(), device, scalars);
+        let command = protocol::scalar_cmd(self.take_order(device), device, scalars);
         self.send(&command)
     }
 
@@ -421,7 +465,7 @@ impl<L: Link> Session<L> {
         if strokes.is_empty() {
             return Ok(());
         }
-        let command = protocol::linear_cmd(self.take_id(), device, strokes);
+        let command = protocol::linear_cmd(self.take_order(device), device, strokes);
         self.send(&command)
     }
 
@@ -531,7 +575,7 @@ fn wait_for_info<L: Link>(socket: &mut WebSocket<L>) -> Result<u32, String> {
         for message in protocol::parse(&text) {
             match message {
                 Incoming::ServerInfo { max_ping_ms } => return Ok(max_ping_ms),
-                Incoming::Error(why) => return Err(format!("the server refused: {why}")),
+                Incoming::Error { why, .. } => return Err(format!("the server refused: {why}")),
                 _ => {}
             }
         }
