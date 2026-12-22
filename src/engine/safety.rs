@@ -5,8 +5,8 @@ use super::*;
 
 use crate::prefs;
 use crate::testkit::{
-    COARSE, COARSE_NAME, DEVICE, Heard, ROTATOR, ROTATOR_NAME, Scripted, TWIN, TWIN_INDEX, Tap,
-    VIBRATOR, kinds, scripted_engine,
+    COARSE, COARSE_NAME, DEVICE, Heard, NORA, NORA_NAME, ROTATOR, ROTATOR_NAME, Scripted, TWIN,
+    TWIN_INDEX, Tap, VIBRATOR, kinds, scripted_engine,
 };
 use std::thread::sleep;
 
@@ -26,21 +26,19 @@ fn engine_with(devices: &[&'static str]) -> (TestEngine, Tap) {
     scripted_engine(devices, "level", 100.0)
 }
 
-fn loud() -> [Sample; 1] {
-    [Sample {
-        level: 1.0,
-        low: 1.0,
-        beat: false,
-    }]
-}
+const LOUD: Sample = Sample {
+    level: 1.0,
+    low: 1.0,
+    beat: false,
+};
 
 /// Plays loud music until every device had time to reach its strength.
 fn play(engine: &mut TestEngine) {
     for _ in 0..SETTLE {
-        engine.audio(&loud());
+        engine.audio(&[LOUD]);
     }
     sleep(GAP);
-    engine.audio(&loud());
+    engine.audio(&[LOUD]);
 }
 
 /// The strongest scalar sent to `device`; `None` when none was.
@@ -157,7 +155,22 @@ fn a_rotating_device_keeps_its_limit_and_stops_like_the_others() {
     play(&mut engine);
     assert_eq!(kinds(&tap.heard()), ["RotateCmd"]);
     engine.halt();
-    engine.audio(&loud());
+    engine.audio(&[LOUD]);
+    assert_eq!(kinds(&tap.heard()), ["StopAllDevices"]);
+}
+
+#[test]
+fn a_vibrator_that_also_rotates_keeps_one_limit_for_both_motors() {
+    let (mut engine, tap) = engine_with(&[NORA]);
+    engine.act(NORA_NAME, prefs::LIMIT, 35.0, "").unwrap();
+    play(&mut engine);
+    let heard = tap.heard();
+    let last = |kind: &str| &heard.iter().rfind(|(held, _)| held == kind).unwrap().1;
+    assert_eq!(last("ScalarCmd")["Scalars"][0]["Scalar"], 0.35);
+    assert_eq!(last("RotateCmd")["Rotations"][0]["Speed"], 0.35);
+
+    engine.halt();
+    engine.audio(&[LOUD]);
     assert_eq!(kinds(&tap.heard()), ["StopAllDevices"]);
 }
 
@@ -197,17 +210,19 @@ fn engine_holding_back() -> (TestEngine, Tap) {
         engine.audio(&soft);
         sleep(CALL);
     }
-    engine.audio(&loud());
+    engine.audio(&[LOUD]);
 
     let felt = strongest(&tap.heard(), 0).expect("the device runs");
     assert!(felt < 0.4, "the loud music is felt already: {felt}");
     (engine, tap)
 }
 
-/// Lets time pass until the music held back would have come; nothing may.
-fn assert_stays_still(engine: &mut TestEngine, tap: &Tap) {
+/// Goes on with `music` until what was held back would have come; the device
+/// may not run.
+fn assert_stays_still(engine: &mut TestEngine, tap: &Tap, music: Sample) {
     let start = Instant::now();
     while start.elapsed() < Duration::from_millis(LATE_MS as u64) + GAP {
+        engine.audio(&[music]);
         engine.tick();
         engine.panel();
         sleep(CALL);
@@ -224,7 +239,7 @@ fn a_delayed_device_follows_by_its_delay() {
     let start = Instant::now();
     while strongest(&tap.heard(), 0).is_none() {
         assert!(start.elapsed() < Duration::from_secs(5), "never came");
-        engine.audio(&loud());
+        engine.audio(&[LOUD]);
         sleep(Duration::from_millis(5));
     }
     let late = start.elapsed().as_millis();
@@ -238,8 +253,19 @@ fn a_pause_stops_at_once_whatever_is_held_back() {
     assert_eq!(kinds(&tap.heard()), ["StopAllDevices"]);
 
     // What kopuz still had queued changes nothing.
-    engine.audio(&loud());
-    assert_stays_still(&mut engine, &tap);
+    assert_stays_still(&mut engine, &tap, LOUD);
+}
+
+#[test]
+fn music_still_queued_at_a_pause_does_not_start_a_device_again() {
+    let (mut engine, tap) = engine_with(&[DEVICE]);
+    play(&mut engine);
+    tap.heard();
+
+    engine.halt();
+    sleep(GAP);
+    engine.audio(&[LOUD]);
+    assert_eq!(kinds(&tap.heard()), ["StopAllDevices"]);
 }
 
 #[test]
@@ -250,7 +276,7 @@ fn after_a_pause_only_new_music_is_felt() {
 
     engine.resume();
     sleep(GAP);
-    engine.audio(&loud());
+    engine.audio(&[LOUD]);
     assert_eq!(strongest(&tap.heard(), 0), None, "nothing is due yet");
 }
 
@@ -259,15 +285,12 @@ fn the_end_of_a_track_stops_at_once_whatever_is_held_back() {
     let (mut engine, tap) = engine_holding_back();
     engine.next_track();
     assert_eq!(kinds(&tap.heard()), ["StopAllDevices"]);
-    assert_stays_still(&mut engine, &tap);
+    assert_stays_still(&mut engine, &tap, Sample::default());
 }
 
 #[test]
 fn a_gap_between_tracks_stops_without_a_word_from_kopuz() {
-    let (mut engine, tap) = engine_with(&[DEVICE]);
-    play(&mut engine);
-    tap.heard();
-
+    let (mut engine, tap) = engine_holding_back();
     engine.tick();
     assert!(tap.heard().is_empty(), "music came just now");
 
@@ -275,6 +298,7 @@ fn a_gap_between_tracks_stops_without_a_word_from_kopuz() {
     engine.tick();
     engine.tick();
     assert_eq!(kinds(&tap.heard()), ["StopAllDevices"], "stopped once");
+    assert_stays_still(&mut engine, &tap, Sample::default());
 }
 
 #[test]
@@ -282,21 +306,19 @@ fn switching_off_stops_at_once_whatever_is_held_back() {
     let (mut engine, tap) = engine_holding_back();
     engine.act(VIBRATOR, prefs::ENABLED, 0.0, "").unwrap();
     assert_eq!(kinds(&tap.heard()), ["StopDeviceCmd"]);
-    engine.audio(&loud());
-    assert_stays_still(&mut engine, &tap);
+    assert_stays_still(&mut engine, &tap, LOUD);
 
     let (mut engine, tap) = engine_holding_back();
     engine.act("", prefs::ACTIVE, 0.0, "").unwrap();
     assert_eq!(kinds(&tap.heard()), ["StopAllDevices"]);
-    engine.audio(&loud());
-    assert_stays_still(&mut engine, &tap);
+    assert_stays_still(&mut engine, &tap, LOUD);
 }
 
 #[test]
 fn a_lost_connection_stops_the_devices_and_forgets_what_is_held_back() {
     let (mut engine, tap) = engine_holding_back();
     tap.hang_up();
-    engine.audio(&loud());
+    engine.audio(&[Sample::default()]);
     assert!(engine.connection.session.is_none());
     let heard = tap.heard();
     assert_eq!(kinds(&heard).last(), Some(&"StopAllDevices"), "{heard:?}");
@@ -304,9 +326,21 @@ fn a_lost_connection_stops_the_devices_and_forgets_what_is_held_back() {
 
     // Back again, only what plays from now on counts.
     engine.connection.wait = 0;
-    engine.audio(&loud());
+    assert_stays_still(&mut engine, &tap, Sample::default());
     assert!(engine.connection.session.is_some());
-    assert_eq!(strongest(&tap.heard(), 0), None);
+}
+
+#[test]
+fn a_failed_send_forgets_what_is_held_back() {
+    let (mut engine, tap) = engine_holding_back();
+    tap.break_writes();
+    engine.act("", prefs::SCAN, 0.0, "").unwrap_err();
+    assert!(engine.connection.session.is_none());
+
+    // The new connection works again.
+    engine.connection.wait = 0;
+    assert_stays_still(&mut engine, &tap, Sample::default());
+    assert!(engine.connection.session.is_some());
 }
 
 #[test]
@@ -332,6 +366,59 @@ fn a_device_that_fails_is_stopped_and_rests_while_the_others_go_on() {
 
     // An error about the stop itself starts nothing.
     tap.refuse(&stop.1["Id"]);
-    engine.audio(&loud());
+    engine.audio(&[LOUD]);
     assert!(!kinds(&tap.heard()).contains(&"StopDeviceCmd"));
+}
+
+#[test]
+fn a_failing_device_gets_nothing_that_was_held_back() {
+    let (mut engine, tap) = engine_holding_back();
+    engine.audio(&[LOUD]);
+    sleep(GAP);
+    engine.audio(&[LOUD]);
+    tap.heard();
+    // The handshake takes three ids; the first command has the next.
+    tap.refuse(&serde_json::json!(4));
+    assert_stays_still(&mut engine, &tap, LOUD);
+}
+
+#[test]
+fn quiet_music_around_the_threshold_does_not_make_a_minimum_pulse() {
+    let (mut engine, tap) = engine_with(&[DEVICE]);
+    engine.act(VIBRATOR, prefs::MINIMUM, 50.0, "").unwrap();
+    let quiet = |level| Sample {
+        level,
+        ..Sample::default()
+    };
+
+    // About -42 and -50 dB in turn, 200 ms each.
+    for _ in 0..8 {
+        for level in [0.008, 0.003] {
+            for _ in 0..4 {
+                engine.audio(&[quiet(level)]);
+                sleep(CALL);
+            }
+        }
+    }
+    let heard = tap.heard();
+    let commands = kinds(&heard)
+        .iter()
+        .filter(|kind| **kind == "ScalarCmd")
+        .count();
+    assert!(commands <= 1, "{commands} commands: {heard:?}");
+}
+
+#[test]
+fn a_test_that_the_limit_keeps_still_says_so() {
+    let (mut engine, tap) = engine_with(&[COARSE]);
+    engine.panel();
+    tap.heard();
+
+    // One of five steps is 20 %.
+    engine.act(COARSE_NAME, prefs::LIMIT, 15.0, "").unwrap();
+    let Err(SourceError::InvalidInput(why)) = engine.act(COARSE_NAME, prefs::TEST, 0.0, "") else {
+        panic!("the test says nothing");
+    };
+    assert!(why.contains("strength"), "{why}");
+    assert_eq!(strongest(&tap.heard(), 3), None);
 }

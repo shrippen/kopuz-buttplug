@@ -7,7 +7,7 @@ use std::time::Duration;
 
 const OP_CONT: u8 = 0x0;
 pub const OP_TEXT: u8 = 0x1;
-pub const OP_CLOSE: u8 = 0x8;
+const OP_CLOSE: u8 = 0x8;
 const OP_PING: u8 = 0x9;
 const OP_PONG: u8 = 0xA;
 

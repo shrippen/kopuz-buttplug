@@ -135,7 +135,10 @@ fn change<'a>(
 ) -> Vec<(&'a Actuator, f64)> {
     let steps: Vec<(&Actuator, u32)> = motors
         .iter()
-        .map(|motor| (motor, span.step(level, motor.steps)))
+        .map(|motor| {
+            let before = step_in(held, device.index, motor.index);
+            (motor, span.step(level, motor.steps, before))
+        })
         .collect();
     let same = |(motor, step): &(&Actuator, u32)| step_in(held, device.index, motor.index) == *step;
     if steps.iter().all(same) {
@@ -276,7 +279,7 @@ impl DeviceState {
     fn follow_strokes(&mut self, device: &Device, drive: &Drive) -> Vec<Stroke> {
         let mut strokes = Vec::new();
         for axis in &device.axes {
-            let step = drive.axis().step(drive.level, axis.steps);
+            let step = drive.axis().step(drive.level, axis.steps, 0);
             let position = step as f32 / axis.steps as f32;
             let before = self.axes.get(&(device.index, axis.index)).copied();
             let apart = (before.unwrap_or(0.0) - position).abs() * axis.steps as f32;
@@ -335,6 +338,8 @@ impl DeviceState {
 pub enum TestError {
     /// The device has nothing to drive.
     Undrivable,
+    /// The strength is below the first step of every motor.
+    TooWeak,
     /// The connection failed.
     Send(String),
 }
@@ -577,6 +582,9 @@ impl<L: Link> Session<L> {
             floor: 0.0,
             cap: strength,
         };
+        if !devices.iter().any(|device| moves(device, span)) {
+            return Err(TestError::TooWeak);
+        }
         for device in &devices {
             let orders = Orders {
                 scalars: self.state.scalars(device, 1.0, span),
@@ -609,6 +617,13 @@ impl<L: Link> Session<L> {
         let stop = protocol::stop_all(self.take_id());
         self.send(&stop)
     }
+}
+
+/// Whether `device` does anything at the top of `span`: an axis always strokes,
+/// a motor needs a step within the cap.
+fn moves(device: &Device, span: Span) -> bool {
+    let mut motors = device.actuators.iter().chain(&device.rotators);
+    !device.axes.is_empty() || motors.any(|motor| span.step(1.0, motor.steps, 0) > 0)
 }
 
 /// The two ends of a stroke as long as `strength`, centred on `MIDDLE`:

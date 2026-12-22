@@ -20,6 +20,7 @@ pub enum Follow {
 }
 
 impl Follow {
+    /// Every mode: one missing here is neither offered nor followed.
     pub const ALL: [Follow; 3] = [Follow::Level, Follow::Low, Follow::Beat];
 
     /// What a choice control carries for it.
@@ -213,6 +214,9 @@ impl Trail {
 /// A level under this counts as silence for a device with a floor: a fade never
 /// quite reaches 0, and the floor would hold the device running meanwhile.
 const SILENCE: f32 = 0.02;
+/// A level this high starts it again. The gap keeps quiet music around one
+/// threshold from switching it between the floor and off.
+const START: f32 = 0.04;
 /// Room for f32 noise when a strength is cut to whole steps.
 const STEP_SLACK: f32 = 0.001;
 
@@ -230,11 +234,14 @@ impl Span {
     /// 0 stays 0, the rest is spread from the floor to the cap. With a floor
     /// of 0.2 and a cap of 0.6, a level of 0.5 is 0.4: step 4 of 10. No step
     /// passes the cap, so a cap below the first step keeps the device still.
-    pub fn step(self, level: f32, step_count: u32) -> u32 {
+    /// `before` is the step it is at: a floor holds a running device longer
+    /// than it starts a still one.
+    pub fn step(self, level: f32, step_count: u32, before: u32) -> u32 {
         let steps = step_count as f32;
         let level = level.clamp(0.0, 1.0);
         let floor = self.floor.clamp(0.0, self.cap);
-        if floor > 0.0 && level < SILENCE {
+        let audible = if before > 0 { SILENCE } else { START };
+        if floor > 0.0 && level < audible {
             return 0;
         }
 
@@ -414,12 +421,12 @@ mod tests {
 
     #[test]
     fn values_snap_to_a_devices_steps() {
-        assert_eq!(up_to(1.0).step(0.5, 10), 5);
-        assert_eq!(up_to(1.0).step(0.54, 10), 5);
-        assert_eq!(up_to(1.0).step(0.56, 10), 6);
-        assert_eq!(up_to(1.0).step(0.04, 10), 0);
-        assert_eq!(up_to(1.0).step(2.0, 20), 20);
-        assert_eq!(up_to(1.0).step(-1.0, 20), 0);
+        assert_eq!(up_to(1.0).step(0.5, 10, 0), 5);
+        assert_eq!(up_to(1.0).step(0.54, 10, 0), 5);
+        assert_eq!(up_to(1.0).step(0.56, 10, 0), 6);
+        assert_eq!(up_to(1.0).step(0.04, 10, 0), 0);
+        assert_eq!(up_to(1.0).step(2.0, 20, 0), 20);
+        assert_eq!(up_to(1.0).step(-1.0, 20, 0), 0);
     }
 
     #[test]
@@ -427,7 +434,7 @@ mod tests {
         for percent in 0..=100 {
             let cap = percent as f32 / 100.0;
             for steps in [1, 5, 10, 20, 100] {
-                let step = up_to(cap).step(1.0, steps);
+                let step = up_to(cap).step(1.0, steps, 0);
                 assert_eq!(step, percent * steps / 100, "{percent} % of {steps}");
             }
         }
@@ -439,13 +446,16 @@ mod tests {
             floor: 0.2,
             cap: 0.6,
         };
-        assert_eq!(span.step(0.0, 100), 0);
-        assert_eq!(span.step(SILENCE / 2.0, 100), 0);
-        assert_eq!(span.step(SILENCE, 100), 21);
-        assert_eq!(span.step(0.5, 100), 40);
-        assert_eq!(span.step(1.0, 100), 60);
+        assert_eq!(span.step(0.0, 100, 0), 0);
+        assert_eq!(span.step(SILENCE / 2.0, 100, 20), 0);
+        // Between the thresholds it stays as it is, running or still.
+        assert_eq!(span.step(SILENCE, 100, 20), 21);
+        assert_eq!(span.step(SILENCE, 100, 0), 0);
+        assert_eq!(span.step(START, 100, 0), 22);
+        assert_eq!(span.step(0.5, 100, 0), 40);
+        assert_eq!(span.step(1.0, 100, 0), 60);
         for part in 2..=100 {
-            let step = span.step(part as f32 / 100.0, 100);
+            let step = span.step(part as f32 / 100.0, 100, 20);
             assert!((20..=60).contains(&step), "{part}: {step}");
         }
     }
@@ -456,8 +466,8 @@ mod tests {
             floor: 0.05,
             cap: 1.0,
         };
-        assert_eq!(span.step(SILENCE, 5), 1);
-        assert_eq!(span.step(0.0, 5), 0);
+        assert_eq!(span.step(START, 5, 0), 1);
+        assert_eq!(span.step(0.0, 5, 0), 0);
     }
 
     #[test]
@@ -466,12 +476,12 @@ mod tests {
             floor: 0.5,
             cap: 0.3,
         };
-        assert_eq!(span.step(0.1, 100), 30);
-        assert_eq!(span.step(1.0, 100), 30);
+        assert_eq!(span.step(0.1, 100, 0), 30);
+        assert_eq!(span.step(1.0, 100, 0), 30);
         let off = Span {
             floor: 0.5,
             cap: 0.0,
         };
-        assert_eq!(off.step(1.0, 100), 0);
+        assert_eq!(off.step(1.0, 100, 0), 0);
     }
 }

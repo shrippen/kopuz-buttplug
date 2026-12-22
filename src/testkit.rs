@@ -13,7 +13,7 @@ use serde_json::{Value, json};
 use crate::engine::{Connect, Engine};
 use crate::prefs;
 use crate::session::Session;
-use crate::ws::{Endpoint, Link, OP_CLOSE, OP_TEXT, decode_frame, encode_frame};
+use crate::ws::{Endpoint, Link, OP_TEXT, decode_frame, encode_frame};
 
 /// A message a client sent: its type name and body.
 pub type Heard = (String, Value);
@@ -35,6 +35,10 @@ pub const COARSE_NAME: &str = "Coarse";
 /// A device whose two motors take only `RotateCmd`.
 pub const ROTATOR: &str = r#"{"DeviceIndex":4,"DeviceMessageTimingGap":100,"DeviceMessages":{"RotateCmd":[{"ActuatorType":"Rotate","FeatureDescriptor":"Motor 1","StepCount":100},{"ActuatorType":"Rotate","FeatureDescriptor":"Motor 2","StepCount":10}],"StopDeviceCmd":{}},"DeviceName":"Rotator"}"#;
 pub const ROTATOR_NAME: &str = "Rotator";
+
+/// A vibrator with a second motor that takes only `RotateCmd`.
+pub const NORA: &str = r#"{"DeviceIndex":5,"DeviceMessageTimingGap":100,"DeviceMessages":{"RotateCmd":[{"ActuatorType":"Rotate","FeatureDescriptor":"Motor 2","StepCount":20}],"ScalarCmd":[{"ActuatorType":"Vibrate","FeatureDescriptor":"Motor 1","StepCount":20}],"StopDeviceCmd":{}},"DeviceName":"Nora"}"#;
+pub const NORA_NAME: &str = "Nora";
 
 /// A device with a vibrator and a position axis.
 pub const HYBRID: &str = r#"{"DeviceIndex":2,"DeviceMessageTimingGap":100,"DeviceMessages":{"LinearCmd":[{"ActuatorType":"Position","FeatureDescriptor":"Axis","StepCount":1000}],"ScalarCmd":[{"ActuatorType":"Vibrate","FeatureDescriptor":"Motor","StepCount":100}],"StopDeviceCmd":{}},"DeviceName":"Hybrid"}"#;
@@ -175,6 +179,8 @@ impl Link for Pipe {
 #[derive(Clone, Default)]
 pub struct Tap {
     broken: Arc<AtomicBool>,
+    /// Whether the server closed the connection.
+    closed: Arc<AtomicBool>,
     written: Arc<Mutex<Vec<u8>>>,
     /// What the server says next, unread so far.
     said: Arc<Mutex<Vec<u8>>>,
@@ -203,8 +209,13 @@ impl Tap {
 
     /// Has the server close the connection.
     pub fn hang_up(&self) {
-        let close = encode_frame(OP_CLOSE, &[], None);
-        self.said.lock().unwrap().extend(close);
+        self.closed.store(true, Ordering::SeqCst);
+    }
+
+    /// A new connection starts whole.
+    fn mend(&self) {
+        self.broken.store(false, Ordering::SeqCst);
+        self.closed.store(false, Ordering::SeqCst);
     }
 
     fn say(&self, message: Value) {
@@ -221,9 +232,7 @@ impl Tap {
         let mut heard = Vec::new();
         while let Some((frame, used)) = decode_frame(&written).unwrap() {
             written.drain(..used);
-            if frame.opcode == OP_TEXT {
-                heard.push(parse_message(&frame.payload));
-            }
+            heard.push(parse_message(&frame.payload));
         }
         heard
     }
@@ -251,6 +260,9 @@ impl Wire {
 
 impl Read for Wire {
     fn read(&mut self, buf: &mut [u8]) -> io::Result<usize> {
+        if self.tap.closed.load(Ordering::SeqCst) {
+            return Ok(0);
+        }
         self.pipe.input.append(&mut self.tap.said.lock().unwrap());
         self.pipe.read(buf)
     }
@@ -284,6 +296,7 @@ impl Connect for Scripted {
     type Link = Wire;
 
     fn connect(&self, _: &Endpoint) -> io::Result<Wire> {
+        self.tap.mend();
         Ok(Wire::new(&self.devices, self.tap.clone()))
     }
 }

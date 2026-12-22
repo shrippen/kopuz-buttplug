@@ -25,6 +25,7 @@ const DRY_AFTER: Duration = Duration::from_millis(300);
 const TEST_HOLD: Duration = Duration::from_millis(500);
 
 const UNDRIVABLE: &str = "that device cannot be driven";
+const TOO_WEAK: &str = "the strength is below the first step of that device; set it higher";
 
 pub trait Connect {
     type Link: Link;
@@ -138,6 +139,7 @@ impl<C: Connect> Engine<C> {
 
     fn fail(&mut self, why: &str) {
         self.connection.fail(why);
+        self.followers.reset();
         self.trail.clear();
     }
 
@@ -240,6 +242,7 @@ impl<C: Connect> Engine<C> {
             .test(&indices, value, TEST_HOLD)
             .map_err(|error| match error {
                 TestError::Undrivable => SourceError::Backend(UNDRIVABLE.into()),
+                TestError::TooWeak => SourceError::InvalidInput(TOO_WEAK.into()),
                 TestError::Send(why) => {
                     self.fail(&why);
                     SourceError::Backend(why)

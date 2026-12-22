@@ -172,17 +172,16 @@ fn device_section(key: &str, devices: &[&Device], state: &DeviceState, prefs: &P
     };
     Section {
         key: key.into(),
-        title: title_of(devices),
+        title: title_of(key, devices.len()),
         controls,
     }
 }
 
-/// A device section's title: the name, and how many share it.
-fn title_of(devices: &[&Device]) -> String {
-    let name = devices.first().map_or("", |device| device.name.as_str());
-    match devices.len() {
-        0 | 1 => name.to_string(),
-        count => format!("{name} × {count}"),
+/// A device section's title: its key, the name, and how many share it.
+fn title_of(key: &str, count: usize) -> String {
+    match count {
+        0 | 1 => key.to_string(),
+        _ => format!("{key} × {count}"),
     }
 }
 
