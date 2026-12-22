@@ -12,6 +12,8 @@
 
 - A device keeps its strength limit and stays off when a second device of
   the same name connects.
+- A stroker switched from the beat to the loudness or the bass moves to the
+  new level at once, even when that equals the last stroke's length.
 
 ## 0.1.1 — 2026-11-29
 

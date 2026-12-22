@@ -37,11 +37,25 @@ pub struct DeviceState {
     sent: BTreeMap<(u32, u32), u32>,
     /// When a device was last sent a command, for its timing gap.
     sent_at: BTreeMap<u32, Instant>,
-    /// Per (device, axis): the position last sent when following a level, the
-    /// stroke length when following the beat; absent means 0.
+    /// The position last sent per (device, axis); absent means 0.
     axes: BTreeMap<(u32, u32), f32>,
-    /// Per device: when its last beat stroke went out and whether it ended high.
-    beating: BTreeMap<u32, (Instant, bool)>,
+    /// The last beat stroke per device, while it follows the beat.
+    beating: BTreeMap<u32, Swing>,
+}
+
+/// A stroke on a beat.
+#[derive(Debug, Clone, Copy)]
+struct Swing {
+    at: Instant,
+    end: End,
+    length: f32,
+}
+
+/// The end of its stroke an axis went to.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum End {
+    High,
+    Low,
 }
 
 /// Whether a device follows the beat, and if so whether one just came.
@@ -106,11 +120,14 @@ impl DeviceState {
         let scalars = device.actuators.iter().map(|actuator| {
             self.sent_step(device.index, actuator.index) as f32 / actuator.steps as f32
         });
-        let axes = device.axes.iter().map(|axis| {
-            self.axes
+        let swing = self.beating.get(&device.index);
+        let axes = device.axes.iter().map(|axis| match swing {
+            Some(swing) => swing.length,
+            None => self
+                .axes
                 .get(&(device.index, axis.index))
                 .copied()
-                .unwrap_or(0.0)
+                .unwrap_or(0.0),
         });
         scalars.chain(axes).fold(0.0, f32::max)
     }
@@ -163,7 +180,10 @@ impl DeviceState {
     /// device's timing gap, a beat swings them to the other end.
     fn strokes(&mut self, device: &Device, drive: &Drive, now: Instant) -> Vec<Stroke> {
         match drive.beat {
-            Beat::Off => self.follow_strokes(device, drive.value),
+            Beat::Off => {
+                self.beating.remove(&device.index);
+                self.follow_strokes(device, drive.value)
+            }
             Beat::Wait => Vec::new(),
             Beat::Hit => self.beat_strokes(device, drive.strength, now),
         }
@@ -191,19 +211,27 @@ impl DeviceState {
     /// Swings each axis to the end it is not at (high first), over about the
     /// time since the last beat, which is when the next is expected.
     fn beat_strokes(&mut self, device: &Device, strength: f32, now: Instant) -> Vec<Stroke> {
-        let (last, was_high) = self.beating.get(&device.index).copied().unzip();
-        let duration_ms = last.map_or(STROKE_DEFAULT_MS, |at| {
-            now.duration_since(at)
+        let last = self.beating.get(&device.index);
+        let duration_ms = last.map_or(STROKE_DEFAULT_MS, |swing| {
+            now.duration_since(swing.at)
                 .as_millis()
                 .clamp(STROKE_MIN_MS, STROKE_MAX_MS) as u32
         });
-        let high = !was_high.unwrap_or(false);
-        self.beating.insert(device.index, (now, high));
-
         let (top, bottom) = stroke_ends(strength);
-        let position = if high { top } else { bottom };
+        let (end, position) = match last.map(|swing| swing.end) {
+            Some(End::High) => (End::Low, bottom),
+            Some(End::Low) | None => (End::High, top),
+        };
+        let swing = Swing {
+            at: now,
+            end,
+            length: strength,
+        };
+        self.beating.insert(device.index, swing);
+
         for axis in &device.axes {
-            self.axes.insert((device.index, axis.index), strength);
+            self.axes
+                .insert((device.index, axis.index), position as f32);
         }
         axis_strokes(device, position, duration_ms)
     }
@@ -615,6 +643,37 @@ mod tests {
         // The panel shows the stroke length.
         let stroker = &session.state.devices[&1];
         assert_eq!(session.state.now(stroker), 0.5);
+    }
+
+    #[test]
+    fn a_stroker_switched_from_the_beat_to_the_level_moves_to_it() {
+        let (mut session, tap) = wired(&[STROKER]);
+
+        // A stroke of length 0.5 ends at 0.75, so a level of 0.5 is elsewhere.
+        drive(&mut session, beat(0.5));
+        let (_, stroke) = only(&tap, "LinearCmd");
+        assert_eq!(position(&stroke), 0.75);
+
+        std::thread::sleep(GAP);
+        drive(&mut session, level(0.5));
+        let (_, moved) = only(&tap, "LinearCmd");
+        assert_eq!(position(&moved), 0.5);
+
+        let stroker = &session.state.devices[&1];
+        assert_eq!(session.state.now(stroker), 0.5);
+    }
+
+    #[test]
+    fn a_stroker_already_at_the_level_after_a_beat_shows_it() {
+        let (mut session, tap) = wired(&[STROKER]);
+        drive(&mut session, beat(0.5));
+        only(&tap, "LinearCmd");
+
+        std::thread::sleep(GAP);
+        drive(&mut session, level(0.75));
+        assert!(tap.heard().is_empty());
+        let stroker = &session.state.devices[&1];
+        assert_eq!(session.state.now(stroker), 0.75);
     }
 
     #[test]
