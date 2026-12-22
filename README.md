@@ -15,13 +15,12 @@ the bass or the beat of the music.
 
 ## Install
 
-In kopuz, open **Settings → Plugins**, find **Buttplug** and install it.
+In kopuz, open **Settings → Plugins**, find **Buttplug.io** and install it.
 Start the server in Intiface Central, then enter its address (shown there,
 usually `ws://127.0.0.1:12345`) under **Settings → Connectivity**.
 
-It needs kopuz with plugin API 0.2 and live controls for integration
-plugins (`controls = true`). Until those are in a kopuz release, it is not
-listed.
+It needs kopuz 1.1.0 or later, or a nightly from 2026-11-30 on: the first
+with plugin API 0.2 and live controls for integration plugins.
 
 ## Permissions
 
