@@ -225,14 +225,32 @@ fn the_panel_lists_the_plugin_and_each_device_and_never_drives() {
 }
 
 #[test]
-fn an_unreachable_server_shows_in_the_panel() {
+fn an_unreachable_server_reads_the_same_wherever_it_shows() {
     let port = dead_port();
     let mut engine = engine_for(port, "level", 50.0);
     let sections = engine.panel();
     assert_eq!(sections.len(), 1);
+    let shown = &control(&sections[0], prefs::STATUS).text;
     assert_eq!(
-        control(&sections[0], prefs::STATUS).text,
-        "Not reachable — start its server"
+        shown,
+        "Not reachable. Start the server in Intiface Central and check the address."
+    );
+
+    for button in [("", prefs::SCAN), (VIBRATOR, prefs::TEST)] {
+        let Err(SourceError::Backend(why)) = engine.act(button.0, button.1, 0.0, "") else {
+            panic!("{button:?} works without a server");
+        };
+        assert_eq!(why, *shown);
+    }
+
+    // The check of the settings adds where it looked and what went wrong.
+    let Err(SourceError::Backend(why)) = engine.check() else {
+        panic!("a server answers");
+    };
+    let detail = why.strip_prefix(shown.as_str()).expect("the same text");
+    assert!(
+        detail.starts_with(&format!(" (127.0.0.1:{port}: ")),
+        "{why}"
     );
 }
 

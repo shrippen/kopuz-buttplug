@@ -14,6 +14,8 @@
 
 ### Changed
 
+- When Intiface Central does not answer, the status line, the buttons and
+  the check of the address say the same.
 - Devices with the same name share one section, as nothing reliable tells
   them apart. What was set for each before carries over: the lowest limit
   holds for all of them, and one that was off turns the section off.

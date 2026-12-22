@@ -8,7 +8,7 @@ use kopuz_plugin_sdk::SourceError;
 use kopuz_plugin_sdk::integration::Section;
 
 use crate::follow::{Follow, Followers, Sample, Trail};
-use crate::panel::{self, Status};
+use crate::panel::{self, Status, UNREACHABLE};
 use crate::prefs::{Action, Prefs};
 use crate::session::{Beat, Drive, Session, TestError};
 use crate::ws::{Endpoint, Link};
@@ -83,8 +83,11 @@ impl<C: Connect> Engine<C> {
     }
 
     /// Whether a server answers at the address; the connection is dropped again.
-    pub fn check(&self) -> Result<(), String> {
-        self.open().map(drop)
+    pub fn check(&self) -> Result<(), SourceError> {
+        let Endpoint { host, port, .. } = &self.endpoint;
+        self.open()
+            .map(drop)
+            .map_err(|why| SourceError::Backend(format!("{UNREACHABLE} ({host}:{port}: {why})")))
     }
 
     fn fail(&mut self, why: &str) {
@@ -188,7 +191,7 @@ impl<C: Connect> Engine<C> {
     }
 
     fn unreachable() -> SourceError {
-        SourceError::Backend("Intiface Central is not reachable. Start its server.".into())
+        SourceError::Backend(UNREACHABLE.into())
     }
 
     fn scan(&mut self) -> Result<(), SourceError> {

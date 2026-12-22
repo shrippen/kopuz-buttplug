@@ -12,6 +12,10 @@ use crate::prefs::{
 use crate::protocol::Device;
 use crate::session::DeviceState;
 
+/// What to say wherever Intiface Central does not answer.
+pub const UNREACHABLE: &str =
+    "Not reachable. Start the server in Intiface Central and check the address.";
+
 /// Sliders move in steps of this many percent.
 const SLIDER_STEP: f32 = 5.0;
 
@@ -36,7 +40,7 @@ impl Status {
         match self {
             Status::Connected => "Connected",
             Status::Connecting => "Connecting…",
-            Status::Unreachable => "Not reachable — start its server",
+            Status::Unreachable => UNREACHABLE,
         }
     }
 }

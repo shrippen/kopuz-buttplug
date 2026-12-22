@@ -75,13 +75,7 @@ impl Integration for Buttplug {
                 "that is not an address Intiface Central uses: {why}, for example ws://127.0.0.1:12345"
             )));
         };
-        engine.check().map_err(|why| {
-            SourceError::Backend(format!(
-                "Intiface Central is not reachable at {}. Start its server and check the \
-                 address ({why}).",
-                self.url
-            ))
-        })
+        engine.check()
     }
 
     fn on_playback(&self, event: PlaybackEvent) {
