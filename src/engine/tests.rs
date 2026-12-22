@@ -103,9 +103,9 @@ fn an_unreachable_server_fails_the_check_and_backs_off() {
     assert!(engine.check().is_err());
 
     engine.audio(&loud());
-    assert_eq!(engine.wait, BACKOFF_MIN);
+    assert_eq!(engine.connection.wait, BACKOFF_MIN);
     engine.audio(&loud());
-    assert_eq!(engine.wait, BACKOFF_MIN - 1);
+    assert_eq!(engine.connection.wait, BACKOFF_MIN - 1);
 }
 
 fn nap() {
@@ -423,8 +423,11 @@ fn a_failed_send_by_the_test_button_drops_the_connection() {
         engine.act(VIBRATOR, prefs::TEST, 0.0, ""),
         Err(SourceError::Backend(_))
     ));
-    assert!(engine.session.is_none(), "the broken connection is kept");
-    assert!(engine.wait > 0, "no backoff after the failure");
+    assert!(
+        engine.connection.session.is_none(),
+        "the broken connection is kept"
+    );
+    assert!(engine.connection.wait > 0, "no backoff after the failure");
 }
 
 #[test]

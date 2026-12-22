@@ -306,15 +306,15 @@ fn a_lost_connection_stops_the_devices_and_forgets_what_is_held_back() {
     let (mut engine, tap) = engine_holding_back();
     tap.hang_up();
     engine.audio(&loud());
-    assert!(engine.session.is_none());
+    assert!(engine.connection.session.is_none());
     let heard = tap.heard();
     assert_eq!(kinds(&heard).last(), Some(&"StopAllDevices"), "{heard:?}");
     assert_eq!(strongest(&heard, 0), None);
 
     // Back again, only what plays from now on counts.
-    engine.wait = 0;
+    engine.connection.wait = 0;
     engine.audio(&loud());
-    assert!(engine.session.is_some());
+    assert!(engine.connection.session.is_some());
     assert_eq!(strongest(&tap.heard(), 0), None);
 }
 

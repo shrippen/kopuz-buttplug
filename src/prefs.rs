@@ -32,7 +32,7 @@ const OLD_ON: &str = "on";
 const OLD_LIMIT: &str = STRENGTH;
 const OLD_INDEX_MARK: char = '#';
 
-pub const DEFAULT_MASTER: f32 = 0.5;
+const DEFAULT_MASTER: f32 = 0.5;
 /// Sliders are in percent.
 pub const PERCENT: f32 = 100.0;
 /// The choice value of "Default": like the plugin-wide setting.
@@ -116,6 +116,13 @@ fn invalid(why: &str) -> SourceError {
     SourceError::InvalidInput(why.to_string())
 }
 
+/// From this value up a switch counts as on; kopuz sends 0 or 1.
+const SWITCH_ON: f32 = 0.5;
+
+fn is_on(value: f32) -> bool {
+    value >= SWITCH_ON
+}
+
 /// A slider's percent as a fraction.
 fn fraction(value: f32) -> Result<f32, SourceError> {
     if !(0.0..=PERCENT).contains(&value) {
@@ -193,7 +200,7 @@ impl Prefs {
     fn act_plugin(&mut self, control: &str, value: f32, text: &str) -> Result<Action, SourceError> {
         match control {
             ACTIVE => {
-                self.active = value >= 0.5;
+                self.active = is_on(value);
                 Ok(match self.active {
                     true => Action::Nothing,
                     false => Action::StopAll,
@@ -237,11 +244,11 @@ impl Prefs {
 impl Stored {
     fn set(&mut self, control: &str, value: f32, text: &str) -> Result<(), SourceError> {
         match control {
-            ENABLED => self.on = Some(value >= 0.5),
+            ENABLED => self.on = Some(is_on(value)),
             LIMIT => self.device_cap = Some(fraction(value)?),
             MINIMUM => self.floor = Some(fraction(value)?),
             DELAY => self.delay = Some(delay_of(value)?),
-            OLD_ON => self.old_on = Some(value >= 0.5),
+            OLD_ON => self.old_on = Some(is_on(value)),
             OLD_LIMIT => self.old_cap = Some(fraction(value)?),
             FOLLOWS => {
                 self.follow = Some(match text {

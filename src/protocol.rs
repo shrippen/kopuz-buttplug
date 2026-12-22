@@ -3,7 +3,7 @@
 
 use serde_json::{Value, json};
 
-pub const MESSAGE_VERSION: u32 = 3;
+const MESSAGE_VERSION: u32 = 3;
 const CLIENT_NAME: &str = "kopuz";
 /// The actuator types a plain 0 to 1 scalar drives; a stroker's `Position`
 /// is a place, not a strength, and goes through `LinearCmd` instead.

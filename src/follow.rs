@@ -53,17 +53,17 @@ const RELEASE: f32 = 0.08;
 /// A beat's pulse falls to nothing over about 250 ms.
 const BEAT_DECAY: f32 = 0.08;
 
-pub struct Follower {
+struct Follower {
     follow: Follow,
     value: f32,
 }
 
 impl Follower {
-    pub fn new(follow: Follow) -> Self {
+    fn new(follow: Follow) -> Self {
         Follower { follow, value: 0.0 }
     }
 
-    pub fn reset(&mut self) {
+    fn reset(&mut self) {
         self.value = 0.0;
     }
 
@@ -86,7 +86,7 @@ impl Follower {
 
     /// Takes the frames since the last call; returns the drive. No
     /// frames count as one silent one, so the value still fades.
-    pub fn feed(&mut self, samples: &[Sample]) -> f32 {
+    fn feed(&mut self, samples: &[Sample]) -> f32 {
         match samples.is_empty() {
             true => self.step(&Sample::default()),
             false => samples.iter().for_each(|sample| self.step(sample)),

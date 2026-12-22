@@ -105,7 +105,7 @@ pub struct Frame {
 }
 
 /// The HTTP request that upgrades the connection.
-pub fn handshake_request(endpoint: &Endpoint, key: &str) -> String {
+fn handshake_request(endpoint: &Endpoint, key: &str) -> String {
     format!(
         "GET {} HTTP/1.1\r\nHost: {}:{}\r\nUpgrade: websocket\r\nConnection: Upgrade\r\n\
          Sec-WebSocket-Key: {key}\r\nSec-WebSocket-Version: 13\r\n\r\n",
@@ -115,7 +115,7 @@ pub fn handshake_request(endpoint: &Endpoint, key: &str) -> String {
 
 /// Accepts only `101 Switching Protocols`; the accept hash is not verified,
 /// since nothing here depends on the answer being from a WebSocket proper.
-pub fn check_response(head: &str) -> Result<(), WsError> {
+fn check_response(head: &str) -> Result<(), WsError> {
     let status = head.lines().next().unwrap_or_default();
     let mut parts = status.split_whitespace();
     let version = parts.next().unwrap_or_default();
@@ -216,7 +216,7 @@ pub fn decode_frame(bytes: &[u8]) -> Result<Option<(Frame, usize)>, WsError> {
 
 const BASE64: &[u8; 64] = b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
 
-pub fn base64(bytes: &[u8]) -> String {
+fn base64(bytes: &[u8]) -> String {
     let mut out = String::new();
     for chunk in bytes.chunks(3) {
         let n = chunk

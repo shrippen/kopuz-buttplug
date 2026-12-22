@@ -40,13 +40,18 @@ enum Music {
 }
 
 pub struct Engine<C: Connect> {
-    connector: C,
-    endpoint: Endpoint,
+    connection: Connection<C>,
     followers: Followers,
     /// What the followers gave lately, for devices with a delay.
     trail: Trail,
     music: Music,
     prefs: Prefs,
+}
+
+/// The one session with Intiface, and when to try for another.
+struct Connection<C: Connect> {
+    connector: C,
+    endpoint: Endpoint,
     session: Option<Session<C::Link>>,
     /// Calls left before the next attempt to connect.
     wait: u32,
@@ -59,21 +64,7 @@ fn seed() -> u64 {
         .map_or(0x9E37_79B9, |since| since.as_nanos() as u64)
 }
 
-impl<C: Connect> Engine<C> {
-    pub fn new(connector: C, endpoint: Endpoint) -> Self {
-        Engine {
-            connector,
-            endpoint,
-            followers: Followers::default(),
-            trail: Trail::default(),
-            music: Music::Playing,
-            prefs: Prefs::default(),
-            session: None,
-            wait: 0,
-            penalty: 0,
-        }
-    }
-
+impl<C: Connect> Connection<C> {
     fn open(&self) -> Result<Session<C::Link>, String> {
         let link = self
             .connector
@@ -82,14 +73,7 @@ impl<C: Connect> Engine<C> {
         Session::open(link, &self.endpoint, seed())
     }
 
-    /// Whether a server answers at the address; the connection is dropped again.
-    pub fn check(&self) -> Result<(), SourceError> {
-        let Endpoint { host, port, .. } = &self.endpoint;
-        self.open()
-            .map(drop)
-            .map_err(|why| SourceError::Backend(format!("{UNREACHABLE} ({host}:{port}: {why})")))
-    }
-
+    /// Drops the session, if any, and waits before the next.
     fn fail(&mut self, why: &str) {
         kopuz_plugin_sdk::warn!("Intiface Central: {why}");
         // Intiface stops the devices of a client that goes; where the
@@ -97,40 +81,64 @@ impl<C: Connect> Engine<C> {
         if let Some(mut session) = self.session.take() {
             let _ = session.stop_all();
         }
-        self.trail.clear();
         self.penalty = (self.penalty * 2).clamp(BACKOFF_MIN, BACKOFF_MAX);
         self.wait = self.penalty;
     }
 
-    /// Makes sure a session is open, if the backoff allows; each call counts
-    /// `ticks` audio calls towards the end of the backoff.
-    fn ensure(&mut self, ticks: u32) -> bool {
-        if self.session.is_some() {
-            return true;
-        }
-        if self.wait > 0 {
+    /// The session, opened if the backoff allows; each call counts `ticks`
+    /// audio calls towards the end of the backoff.
+    fn ready(&mut self, ticks: u32) -> Option<&mut Session<C::Link>> {
+        if self.session.is_none() && self.wait > 0 {
             self.wait = self.wait.saturating_sub(ticks);
-            return false;
+            return None;
         }
-        self.connect_now()
+        self.now()
     }
 
-    /// Opens a session now, whatever the backoff says.
-    fn connect_now(&mut self) -> bool {
-        if self.session.is_some() {
-            return true;
-        }
-        match self.open() {
-            Ok(session) => {
-                self.session = Some(session);
-                self.penalty = 0;
-                true
-            }
-            Err(why) => {
-                self.fail(&why);
-                false
+    /// The session, opened now if need be, whatever the backoff says.
+    fn now(&mut self) -> Option<&mut Session<C::Link>> {
+        if self.session.is_none() {
+            match self.open() {
+                Ok(session) => {
+                    self.session = Some(session);
+                    self.penalty = 0;
+                }
+                Err(why) => self.fail(&why),
             }
         }
+        self.session.as_mut()
+    }
+}
+
+impl<C: Connect> Engine<C> {
+    pub fn new(connector: C, endpoint: Endpoint) -> Self {
+        Engine {
+            connection: Connection {
+                connector,
+                endpoint,
+                session: None,
+                wait: 0,
+                penalty: 0,
+            },
+            followers: Followers::default(),
+            trail: Trail::default(),
+            music: Music::Playing,
+            prefs: Prefs::default(),
+        }
+    }
+
+    /// Whether a server answers at the address; the connection is dropped again.
+    pub fn check(&self) -> Result<(), SourceError> {
+        let Endpoint { host, port, .. } = &self.connection.endpoint;
+        self.connection
+            .open()
+            .map(drop)
+            .map_err(|why| SourceError::Backend(format!("{UNREACHABLE} ({host}:{port}: {why})")))
+    }
+
+    fn fail(&mut self, why: &str) {
+        self.connection.fail(why);
+        self.trail.clear();
     }
 
     /// Drives the devices to follow `samples`. After a halt it waits for the
@@ -141,12 +149,8 @@ impl<C: Connect> Engine<C> {
         }
         self.trail
             .push(Instant::now(), self.followers.feed(samples));
-        if !self.ensure(1) {
-            return;
-        }
-
         let (prefs, trail) = (&self.prefs, &self.trail);
-        let Some(session) = self.session.as_mut() else {
+        let Some(session) = self.connection.ready(1) else {
             return;
         };
         if let Err(why) = session.drive(|key| drive_for(prefs, trail, key)) {
@@ -157,19 +161,19 @@ impl<C: Connect> Engine<C> {
     /// What to show; reads the server and connects when the backoff allows,
     /// but never drives a device.
     pub fn panel(&mut self) -> Vec<Section> {
-        if self.ensure(PANEL_TICKS) {
-            let polled = self.session.as_mut().map(Session::poll);
-            if let Some(Err(why)) = polled {
-                self.fail(&why);
-            }
+        let polled = self.connection.ready(PANEL_TICKS).map(Session::poll);
+        if let Some(Err(why)) = polled {
+            self.fail(&why);
         }
-        let connection = match &self.session {
+
+        let session = self.connection.session.as_ref();
+        let status = match session {
             Some(_) => Status::Connected,
-            None if self.penalty == 0 => Status::Connecting,
+            None if self.connection.penalty == 0 => Status::Connecting,
             None => Status::Unreachable,
         };
-        let state = self.session.as_ref().map(|session| &session.state);
-        panel::sections(connection, &self.prefs, state)
+        let state = session.map(|session| &session.state);
+        panel::sections(status, &self.prefs, state)
     }
 
     /// Takes a change from the panel.
@@ -195,10 +199,7 @@ impl<C: Connect> Engine<C> {
     }
 
     fn scan(&mut self) -> Result<(), SourceError> {
-        if !self.connect_now() {
-            return Err(Self::unreachable());
-        }
-        let Some(session) = self.session.as_mut() else {
+        let Some(session) = self.connection.now() else {
             return Err(Self::unreachable());
         };
         session.scan().map_err(|why| {
@@ -209,7 +210,7 @@ impl<C: Connect> Engine<C> {
 
     /// Stops the devices of one section, if any is connected.
     fn stop_device(&mut self, key: &str) {
-        let Some(session) = self.session.as_mut() else {
+        let Some(session) = self.connection.session.as_mut() else {
             return;
         };
         let indices = session.state.indices_of(key);
@@ -226,11 +227,7 @@ impl<C: Connect> Engine<C> {
                 "turn Active and the device on first".into(),
             ));
         };
-        if !self.connect_now() {
-            return Err(Self::unreachable());
-        }
-
-        let Some(session) = self.session.as_mut() else {
+        let Some(session) = self.connection.now() else {
             return Err(Self::unreachable());
         };
         let indices = session.state.indices_of(key);
@@ -279,7 +276,7 @@ impl<C: Connect> Engine<C> {
     fn stop(&mut self) {
         self.followers.reset();
         self.trail.clear();
-        let Some(session) = self.session.as_mut() else {
+        let Some(session) = self.connection.session.as_mut() else {
             return;
         };
         if let Err(why) = session.stop_all() {
