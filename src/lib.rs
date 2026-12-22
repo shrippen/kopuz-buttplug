@@ -158,4 +158,16 @@ mod tests {
         );
         assert!(refusal("ws://box:nope").contains("`nope` is not a port"));
     }
+
+    /// The release checks its tag against the manifest only, so the package's
+    /// own number is held to the manifest here.
+    #[test]
+    fn the_package_and_the_manifest_name_one_version() {
+        let manifest = include_str!("../kopuz-plugin.toml");
+        let version = manifest
+            .lines()
+            .find_map(|line| line.strip_prefix("version = "))
+            .expect("a version in the manifest");
+        assert_eq!(version.trim_matches('"'), env!("CARGO_PKG_VERSION"));
+    }
 }
