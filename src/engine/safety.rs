@@ -5,8 +5,9 @@ use super::*;
 
 use crate::prefs;
 use crate::testkit::{
-    COARSE, COARSE_NAME, DEVICE, Heard, NAMED, NAMED_INDEX, NAMED_NAME, NORA, NORA_NAME, ROTATOR,
-    ROTATOR_NAME, Scripted, TWIN, TWIN_INDEX, Tap, VIBRATOR, kinds, scripted_engine,
+    COARSE, COARSE_NAME, DEVICE, Heard, NAMED, NAMED_INDEX, NAMED_KEY, NAMESAKE, NAMESAKE_INDEX,
+    NORA, NORA_NAME, ROTATOR, ROTATOR_NAME, Scripted, TWIN, TWIN_INDEX, Tap, VIBRATOR, kinds,
+    scripted_engine,
 };
 use std::thread::sleep;
 
@@ -480,7 +481,7 @@ fn a_device_named_in_intiface_keeps_the_limit_of_its_model_until_it_has_its_own(
     assert_eq!(strongest(&heard, 0), Some(0.2));
     assert_eq!(strongest(&heard, NAMED_INDEX), Some(0.2));
 
-    engine.act(NAMED_NAME, prefs::LIMIT, 30.0, "").unwrap();
+    engine.act(NAMED_KEY, prefs::LIMIT, 30.0, "").unwrap();
     engine.act(VIBRATOR, prefs::LIMIT, 10.0, "").unwrap();
     sleep(GAP);
     play(&mut engine);
@@ -501,7 +502,7 @@ fn turning_a_model_off_stops_the_named_devices_that_go_by_it() {
     assert_eq!(heard[1].1["DeviceIndex"], NAMED_INDEX);
 
     // Turned on by itself, it no longer goes by the model.
-    engine.act(NAMED_NAME, prefs::ENABLED, 1.0, "").unwrap();
+    engine.act(NAMED_KEY, prefs::ENABLED, 1.0, "").unwrap();
     sleep(GAP);
     play(&mut engine);
     tap.heard();
@@ -509,4 +510,47 @@ fn turning_a_model_off_stops_the_named_devices_that_go_by_it() {
     let heard = tap.heard();
     assert_eq!(kinds(&heard), ["StopDeviceCmd"]);
     assert_eq!(heard[0].1["DeviceIndex"], 0);
+}
+
+#[test]
+fn another_model_of_the_same_name_neither_lifts_nor_silences_a_named_device() {
+    // The limit, then the switch, of the other model alone.
+    for (control, value) in [(prefs::LIMIT, 20.0), (prefs::ENABLED, 0.0)] {
+        let (mut engine, tap) = engine_with(&[NAMED]);
+        engine.act(VIBRATOR, prefs::LIMIT, 50.0, "").unwrap();
+        engine.act(COARSE_NAME, control, value, "").unwrap();
+        play(&mut engine);
+        tap.heard();
+
+        tap.add_device(NAMESAKE);
+        engine.act("", prefs::STRENGTH, 90.0, "").unwrap();
+        sleep(GAP);
+        play(&mut engine);
+        assert_eq!(strongest(&tap.heard(), NAMED_INDEX), Some(0.45));
+
+        tap.remove_device(NAMESAKE_INDEX);
+        engine.act("", prefs::STRENGTH, 80.0, "").unwrap();
+        sleep(GAP);
+        play(&mut engine);
+        assert_eq!(strongest(&tap.heard(), NAMED_INDEX), Some(0.4));
+    }
+}
+
+#[test]
+fn the_panel_shows_a_named_device_apart_and_with_its_model() {
+    let (mut engine, _tap) = engine_with(&[DEVICE, NAMED]);
+    engine.act(VIBRATOR, prefs::LIMIT, 20.0, "").unwrap();
+    let sections = engine.panel();
+    let titles: Vec<&str> = sections.iter().map(|held| held.title.as_str()).collect();
+    assert_eq!(titles, ["", VIBRATOR, "Left (Simulated 2-Motor Vibrator)"]);
+
+    let limit = |at: usize| {
+        let mut controls = sections[at].controls.iter();
+        controls
+            .find(|held| held.key == prefs::LIMIT)
+            .unwrap()
+            .value
+    };
+    assert_eq!([limit(1), limit(2)], [20.0, 20.0]);
+    assert_eq!(sections[2].key, NAMED_KEY);
 }

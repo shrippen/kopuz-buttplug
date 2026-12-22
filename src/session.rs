@@ -111,14 +111,23 @@ impl Drive {
     }
 }
 
-/// A device's section key in the panel: the name given to it in Intiface, else
-/// its model.
-fn key_of(device: &Device) -> &str {
-    device.own_name.as_deref().unwrap_or(model_of(device))
+/// Between the model and the name in the section key of a named device; neither
+/// can be typed with it.
+const KEY_MARK: char = '\u{1f}';
+
+/// A device's section key in the panel: its model, with the name given to it in
+/// Intiface if it has one. The model stays in it so that the devices of a
+/// section share all they go by, whichever of them are connected.
+fn key_of(device: &Device) -> String {
+    let model = model_of(device);
+    match &device.own_name {
+        Some(name) => format!("{model}{KEY_MARK}{name}"),
+        None => model.to_string(),
+    }
 }
 
 /// What a device calls itself.
-fn model_of(device: &Device) -> &str {
+pub fn model_of(device: &Device) -> &str {
     match device.name.is_empty() {
         true => DEFAULT_NAME,
         false => &device.name,
@@ -180,8 +189,8 @@ impl DeviceState {
     /// The devices by section key, in the order Intiface lists them. Devices of
     /// one name share a section: but for a name given to it in Intiface, nothing
     /// lasting tells them apart, so a limit set for one must hold for both.
-    pub fn groups(&self) -> Vec<(&str, Vec<&Device>)> {
-        let mut groups: Vec<(&str, Vec<&Device>)> = Vec::new();
+    pub fn groups(&self) -> Vec<(String, Vec<&Device>)> {
+        let mut groups: Vec<(String, Vec<&Device>)> = Vec::new();
         for device in self.devices.values() {
             let key = key_of(device);
             match groups.iter_mut().find(|(held, _)| *held == key) {
@@ -201,18 +210,13 @@ impl DeviceState {
             .collect()
     }
 
-    /// The models of the devices in the section `key`, each once. For one with a
-    /// name of its own they tell where its settings were kept before.
-    pub fn models_of(&self, key: &str) -> Vec<&str> {
-        let mut models: Vec<&str> = self
-            .devices
+    /// The model of the devices in the section `key`; without any connected, the
+    /// key itself.
+    pub fn model_in<'a>(&'a self, key: &'a str) -> &'a str {
+        self.devices
             .values()
-            .filter(|device| key_of(device) == key)
-            .map(model_of)
-            .collect();
-        models.sort_unstable();
-        models.dedup();
-        models
+            .find(|device| key_of(device) == key)
+            .map_or(key, model_of)
     }
 
     /// The last value sent to a device, from 0 to 1: its strongest motor,
@@ -496,12 +500,12 @@ impl<L: Link> Session<L> {
     }
 
     /// Reads the server, keeps it pinged and sends each device what
-    /// `drive_for` gives for its key and the models that share it (`None` leaves
-    /// it alone), within its timing gap: a command for its motors when a step changed, strokes for
-    /// its axes.
+    /// `drive_for` gives for its section key and its model (`None` leaves it
+    /// alone), within its timing gap: a command for its motors when a step
+    /// changed, strokes for its axes.
     pub fn drive(
         &mut self,
-        mut drive_for: impl FnMut(&str, &[&str]) -> Option<Drive>,
+        mut drive_for: impl FnMut(&str, &str) -> Option<Drive>,
     ) -> Result<(), String> {
         self.drain()?;
         self.ping_if_due()?;
@@ -514,8 +518,7 @@ impl<L: Link> Session<L> {
             if !device.supported() || !ready {
                 continue;
             }
-            let key = key_of(&device);
-            let Some(drive) = drive_for(key, &self.state.models_of(key)) else {
+            let Some(drive) = drive_for(&key_of(&device), model_of(&device)) else {
                 continue;
             };
             let orders = Orders {

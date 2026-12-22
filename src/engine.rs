@@ -155,7 +155,7 @@ impl<C: Connect> Engine<C> {
         let Some(session) = self.connection.ready(1) else {
             return;
         };
-        if let Err(why) = session.drive(|key, models| drive_for(prefs, trail, key, models)) {
+        if let Err(why) = session.drive(|key, model| drive_for(prefs, trail, key, model)) {
             self.fail(&why);
         }
     }
@@ -226,8 +226,8 @@ impl<C: Connect> Engine<C> {
     /// a moment.
     fn test(&mut self, key: &str) -> Result<(), SourceError> {
         let session = self.connection.session.as_ref();
-        let models = session.map_or_else(Vec::new, |session| session.state.models_of(key));
-        let Some(value) = strength_of(&self.prefs, key, &models) else {
+        let model = session.map_or(key, |session| session.state.model_in(key));
+        let Some(value) = strength_of(&self.prefs, key, model) else {
             return Err(SourceError::InvalidInput(
                 "turn Active and the device on first".into(),
             ));
@@ -296,18 +296,17 @@ impl<C: Connect> Engine<C> {
 fn off_with(prefs: &Prefs, state: &DeviceState, key: &str) -> Vec<u32> {
     let mut indices = state.indices_of(key);
     for (section, _) in state.groups() {
-        let models = state.models_of(section);
-        let follows = section != key && models.contains(&key);
-        if follows && !prefs.device(section, &models).on {
-            indices.extend(state.indices_of(section));
+        let named = section != key && state.model_in(&section) == key;
+        if named && !prefs.device(&section, key).on {
+            indices.extend(state.indices_of(&section));
         }
     }
     indices
 }
 
 /// The master times a device's own cap; `None` when it must not be driven.
-fn strength_of(prefs: &Prefs, key: &str, models: &[&str]) -> Option<f32> {
-    let device = prefs.device(key, models);
+fn strength_of(prefs: &Prefs, key: &str, model: &str) -> Option<f32> {
+    let device = prefs.device(key, model);
     if !prefs.active || !device.on {
         return None;
     }
@@ -315,11 +314,11 @@ fn strength_of(prefs: &Prefs, key: &str, models: &[&str]) -> Option<f32> {
 }
 
 /// How a device is driven now; `None` when it must not be.
-fn drive_for(prefs: &Prefs, trail: &Trail, key: &str, models: &[&str]) -> Option<Drive> {
-    let strength = strength_of(prefs, key, models)?;
-    let device = prefs.device(key, models);
+fn drive_for(prefs: &Prefs, trail: &Trail, key: &str, model: &str) -> Option<Drive> {
+    let strength = strength_of(prefs, key, model)?;
+    let device = prefs.device(key, model);
     let levels = trail.at(device.delay)?;
-    let follow = prefs.follows(key, models);
+    let follow = prefs.follows(key, model);
     let beat = match (follow, levels.hit()) {
         (Follow::Beat, true) => Beat::Hit,
         (Follow::Beat, false) => Beat::Wait,

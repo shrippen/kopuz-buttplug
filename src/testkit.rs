@@ -31,7 +31,12 @@ pub const TWIN_INDEX: u32 = 7;
 /// The model of `DEVICE`, with a name given in Intiface.
 pub const NAMED: &str = r#"{"DeviceIndex":8,"DeviceMessageTimingGap":100,"DeviceMessages":{"ScalarCmd":[{"ActuatorType":"Vibrate","FeatureDescriptor":"Motor 1","StepCount":100}],"StopDeviceCmd":{}},"DeviceName":"Simulated 2-Motor Vibrator","DeviceDisplayName":"Left"}"#;
 pub const NAMED_INDEX: u32 = 8;
-pub const NAMED_NAME: &str = "Left";
+/// Its section key.
+pub const NAMED_KEY: &str = "Simulated 2-Motor Vibrator\u{1f}Left";
+
+/// Another model with the name of `NAMED`.
+pub const NAMESAKE: &str = r#"{"DeviceIndex":9,"DeviceMessageTimingGap":100,"DeviceMessages":{"ScalarCmd":[{"ActuatorType":"Vibrate","FeatureDescriptor":"Motor","StepCount":5}],"StopDeviceCmd":{}},"DeviceName":"Coarse","DeviceDisplayName":"Left"}"#;
+pub const NAMESAKE_INDEX: u32 = 9;
 
 /// A vibrator with only five steps.
 pub const COARSE: &str = r#"{"DeviceIndex":3,"DeviceMessageTimingGap":100,"DeviceMessages":{"ScalarCmd":[{"ActuatorType":"Vibrate","FeatureDescriptor":"Motor","StepCount":5}],"StopDeviceCmd":{}},"DeviceName":"Coarse"}"#;

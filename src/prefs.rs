@@ -145,58 +145,36 @@ fn follow_of(text: &str) -> Result<Follow, SourceError> {
 }
 
 impl Prefs {
-    /// The settings of the section `key`, which holds devices of `models`; the
+    /// The settings of the section `key`, which holds devices of `model`; the
     /// defaults for what was never set. A device given a name in Intiface gets a
-    /// section of its own, and until something is set there, what was set under
-    /// its model holds: a limit must not vanish with a new name. Of several
-    /// models the most careful value holds.
-    pub fn device(&self, key: &str, models: &[&str]) -> DevicePrefs {
-        let own = self.section(key);
-        let before: Vec<Stored> = models
-            .iter()
-            .filter(|model| **model != key)
-            .map(|model| self.section(model))
-            .collect();
-        let before = || before.iter();
-        let defaults = DevicePrefs::default();
+    /// section of its own, and until something is set there, what was set for
+    /// its model holds: a limit must not vanish with a new name.
+    pub fn device(&self, key: &str, model: &str) -> DevicePrefs {
+        let mut set = self.model(model);
+        if key != model {
+            set = self.stored(key).or(set);
+        }
 
+        let defaults = DevicePrefs::default();
         DevicePrefs {
-            on: own
-                .on
-                .unwrap_or_else(|| before().all(|stored| stored.on.unwrap_or(defaults.on))),
-            device_cap: own
-                .device_cap
-                .or_else(|| {
-                    before()
-                        .filter_map(|stored| stored.device_cap)
-                        .reduce(f32::min)
-                })
-                .unwrap_or(defaults.device_cap),
-            floor: own
-                .floor
-                .or_else(|| {
-                    before()
-                        .map(|stored| stored.floor.unwrap_or(defaults.floor))
-                        .reduce(f32::min)
-                })
-                .unwrap_or(defaults.floor),
-            delay: own
-                .delay
-                .or_else(|| before().find_map(|stored| stored.delay))
-                .unwrap_or(defaults.delay),
-            follow: own
-                .follow
-                .or_else(|| before().find_map(|stored| stored.follow))
-                .unwrap_or(defaults.follow),
+            on: set.on.unwrap_or(defaults.on),
+            device_cap: set.device_cap.unwrap_or(defaults.device_cap),
+            floor: set.floor.unwrap_or(defaults.floor),
+            delay: set.delay.unwrap_or(defaults.delay),
+            follow: set.follow.unwrap_or(defaults.follow),
         }
     }
 
-    /// What was set in the section `key`. Where only values from 0.1.1 or older
+    fn stored(&self, key: &str) -> Stored {
+        self.devices.get(key).copied().unwrap_or_default()
+    }
+
+    /// What was set for a model. Where only values from 0.1.1 or older
     /// are there, the most careful of them holds, as nothing tells which of two
     /// devices of one name an old value was for: off beats on, and the lowest
     /// limit wins.
-    fn section(&self, key: &str) -> Stored {
-        let own = self.devices.get(key).copied().unwrap_or_default();
+    fn model(&self, key: &str) -> Stored {
+        let own = self.stored(key);
         let old = || {
             self.devices
                 .iter()
@@ -221,8 +199,8 @@ impl Prefs {
     }
 
     /// What a device follows: its own choice, else the plugin's.
-    pub fn follows(&self, key: &str, models: &[&str]) -> Follow {
-        self.device(key, models).follow.unwrap_or(self.follow)
+    pub fn follows(&self, key: &str, model: &str) -> Follow {
+        self.device(key, model).follow.unwrap_or(self.follow)
     }
 
     /// Takes a change from the panel. Any section but the plugin's own is
@@ -274,7 +252,7 @@ impl Prefs {
         }
 
         // Kept only once the value is known to be good.
-        let mut device = self.devices.get(section).copied().unwrap_or_default();
+        let mut device = self.stored(section);
         device.set(control, value, text)?;
         self.devices.insert(section.to_string(), device);
         Ok(match (control, device.on) {
@@ -285,6 +263,18 @@ impl Prefs {
 }
 
 impl Stored {
+    /// These, and `rest` where nothing was set.
+    fn or(self, rest: Stored) -> Stored {
+        Stored {
+            on: self.on.or(rest.on),
+            device_cap: self.device_cap.or(rest.device_cap),
+            floor: self.floor.or(rest.floor),
+            delay: self.delay.or(rest.delay),
+            follow: self.follow.or(rest.follow),
+            ..self
+        }
+    }
+
     fn set(&mut self, control: &str, value: f32, text: &str) -> Result<(), SourceError> {
         match control {
             ENABLED => self.on = Some(is_on(value)),
@@ -314,8 +304,8 @@ mod tests {
         let prefs = Prefs::default();
         assert!(prefs.active);
         assert_eq!(prefs.master, 0.5);
-        assert_eq!(prefs.follows("any", &[]), Follow::Level);
-        assert_eq!(prefs.device("any", &[]), DevicePrefs::default());
+        assert_eq!(prefs.follows("any", "any"), Follow::Level);
+        assert_eq!(prefs.device("any", "any"), DevicePrefs::default());
     }
 
     #[test]
@@ -323,12 +313,12 @@ mod tests {
         let mut prefs = Prefs::default();
         prefs.act("Toy", LIMIT, 40.0, "").unwrap();
         prefs.act("Toy", FOLLOWS, 0.0, "beat").unwrap();
-        assert_eq!(prefs.device("Toy", &[]).device_cap, 0.4);
-        assert_eq!(prefs.follows("Toy", &[]), Follow::Beat);
-        assert_eq!(prefs.follows("Other", &[]), Follow::Level);
+        assert_eq!(prefs.device("Toy", "Toy").device_cap, 0.4);
+        assert_eq!(prefs.follows("Toy", "Toy"), Follow::Beat);
+        assert_eq!(prefs.follows("Other", "Other"), Follow::Level);
 
         prefs.act("Toy", FOLLOWS, 0.0, LIKE_REST).unwrap();
-        assert_eq!(prefs.follows("Toy", &[]), Follow::Level);
+        assert_eq!(prefs.follows("Toy", "Toy"), Follow::Level);
     }
 
     #[test]
@@ -359,7 +349,7 @@ mod tests {
         prefs.act("Toys#1", OLD_LIMIT, 5.0, "").unwrap();
         prefs.act("Toy#x", OLD_LIMIT, 5.0, "").unwrap();
 
-        let toy = prefs.device("Toy", &[]);
+        let toy = prefs.device("Toy", "Toy");
         assert_eq!(toy.device_cap, 0.2);
         assert!(!toy.on);
         assert_eq!(toy.follow, Some(Follow::Beat));
@@ -381,7 +371,7 @@ mod tests {
                 prefs.act(section, control, value, text).unwrap();
             }
 
-            let toy = prefs.device("Toy", &[]);
+            let toy = prefs.device("Toy", "Toy");
             assert_eq!(toy.device_cap, 0.7);
             assert!(toy.on);
             assert_eq!(toy.follow, None);
@@ -392,8 +382,8 @@ mod tests {
     fn a_name_that_looks_like_an_old_key_keeps_its_own_settings() {
         let mut prefs = Prefs::default();
         prefs.act("Toy#2", LIMIT, 30.0, "").unwrap();
-        assert_eq!(prefs.device("Toy#2", &[]).device_cap, 0.3);
-        assert_eq!(prefs.device("Toy", &[]).device_cap, 1.0);
+        assert_eq!(prefs.device("Toy#2", "Toy#2").device_cap, 0.3);
+        assert_eq!(prefs.device("Toy", "Toy").device_cap, 1.0);
     }
 
     #[test]
@@ -404,33 +394,30 @@ mod tests {
         prefs.act("Toy", DELAY, 100.0, "").unwrap();
         prefs.act("Toy", FOLLOWS, 0.0, "beat").unwrap();
         prefs.act("Toy#1", OLD_ON, 0.0, "").unwrap();
-        assert_eq!(
-            prefs.device("Left", &["Toy"]),
-            prefs.device("Toy", &["Toy"])
-        );
-        assert!(!prefs.device("Left", &["Toy"]).on);
+        assert_eq!(prefs.device("Left", "Toy"), prefs.device("Toy", "Toy"));
+        assert!(!prefs.device("Left", "Toy").on);
 
         prefs.act("Left", LIMIT, 60.0, "").unwrap();
         prefs.act("Left", ENABLED, 1.0, "").unwrap();
-        let left = prefs.device("Left", &["Toy"]);
+        let left = prefs.device("Left", "Toy");
         assert_eq!(left.device_cap, 0.6);
         assert!(left.on);
         assert_eq!(left.follow, Some(Follow::Beat));
-        assert_eq!(prefs.device("Toy", &["Toy"]).device_cap, 0.2);
+        assert_eq!(prefs.device("Toy", "Toy").device_cap, 0.2);
     }
 
     #[test]
-    fn of_several_models_under_one_name_the_most_careful_value_holds() {
+    fn a_named_devices_key_is_never_taken_for_an_old_one() {
         let mut prefs = Prefs::default();
-        prefs.act("Toy", LIMIT, 20.0, "").unwrap();
-        prefs.act("Toy", MINIMUM, 10.0, "").unwrap();
-        prefs.act("Other", LIMIT, 70.0, "").unwrap();
-        prefs.act("Other", ENABLED, 0.0, "").unwrap();
-
-        let left = prefs.device("Left", &["Other", "Toy"]);
-        assert_eq!(left.device_cap, 0.2);
-        assert_eq!(left.floor, 0.0);
-        assert!(!left.on);
+        prefs.act("Toy/Toy#0", FOLLOWS, 0.0, "beat").unwrap();
+        prefs.act("Toy/Toy#0", LIMIT, 80.0, "").unwrap();
+        prefs.act("Toy#0", OLD_LIMIT, 70.0, "").unwrap();
+        prefs.act("Toy#1", OLD_LIMIT, 20.0, "").unwrap();
+        for key in ["Toy", "Toy/Toy"] {
+            let device = prefs.device(key, "Toy");
+            assert_eq!(device.follow, None, "{key}");
+            assert_eq!(device.device_cap, 0.2, "{key}");
+        }
     }
 
     #[test]
@@ -461,6 +448,6 @@ mod tests {
             );
         }
         assert_eq!(prefs.master, DEFAULT_MASTER);
-        assert_eq!(prefs.device("Toy", &[]), DevicePrefs::default());
+        assert_eq!(prefs.device("Toy", "Toy"), DevicePrefs::default());
     }
 }

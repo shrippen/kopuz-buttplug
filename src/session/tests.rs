@@ -61,7 +61,7 @@ fn devices_sharing_a_name_share_a_section() {
     for (index, name) in [(0, "Toy"), (1, "Toy"), (2, "Other"), (3, "")] {
         state.devices.insert(index, device(index, name));
     }
-    let keys: Vec<&str> = state.groups().into_iter().map(|(key, _)| key).collect();
+    let keys: Vec<String> = state.groups().into_iter().map(|(key, _)| key).collect();
     assert_eq!(keys, ["Toy", "Other", "Device"]);
     assert_eq!(state.indices_of("Toy"), [0, 1]);
     assert_eq!(state.indices_of("Device"), [3]);
@@ -80,12 +80,17 @@ fn a_device_named_in_intiface_has_a_section_of_its_own() {
         };
         state.devices.insert(index, device);
     }
-    let keys: Vec<&str> = state.groups().into_iter().map(|(key, _)| key).collect();
-    assert_eq!(keys, ["Toy", "Left", "Right"]);
-    assert_eq!(state.indices_of("Toy"), [0]);
-    assert_eq!(state.indices_of("Left"), [1, 3]);
-    assert_eq!(state.models_of("Left"), ["Other", "Toy"]);
-    assert_eq!(state.models_of("Toy"), ["Toy"]);
+    let keys: Vec<String> = state.groups().into_iter().map(|(key, _)| key).collect();
+    let [toy, left, right, other_left] = &keys[..] else {
+        panic!("four sections: {keys:?}");
+    };
+    assert_eq!(state.indices_of(toy), [0]);
+    assert_eq!(state.indices_of(left), [1]);
+    assert_eq!(state.indices_of(right), [2]);
+    assert_eq!(state.indices_of(other_left), [3]);
+    assert_eq!(state.model_in(left), "Toy");
+    assert_eq!(state.model_in(other_left), "Other");
+    assert_eq!(state.model_in("gone"), "gone");
 }
 
 #[test]
@@ -284,4 +289,16 @@ fn a_failed_stop_after_a_refused_test_is_a_send_error() {
         session.test(&[5], 0.5, GAP),
         Err(TestError::Send(_))
     ));
+}
+
+#[test]
+fn a_device_named_like_another_model_does_not_join_its_section() {
+    let mut state = DeviceState::default();
+    let named = Device {
+        own_name: Some("Other".into()),
+        ..device(0, "Toy")
+    };
+    state.devices.insert(0, named);
+    state.devices.insert(1, device(1, "Other"));
+    assert_eq!(state.indices_of("Other"), [1]);
 }

@@ -415,7 +415,7 @@ fn the_strength_scales_what_a_device_follows() {
     let mut trail = Trail::default();
     trail.push(Instant::now(), Followers::default().feed(&beat()));
 
-    let drive = drive_for(&prefs, &trail, "Toy", &["Toy"]).unwrap();
+    let drive = drive_for(&prefs, &trail, "Toy", "Toy").unwrap();
     assert_eq!(drive.level, 1.0);
     assert_eq!(drive.strength, 0.25);
 }

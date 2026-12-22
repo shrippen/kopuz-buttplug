@@ -10,7 +10,7 @@ use crate::prefs::{
     STATUS, STRENGTH, TEST,
 };
 use crate::protocol::Device;
-use crate::session::DeviceState;
+use crate::session::{DeviceState, model_of};
 
 /// What to say wherever Intiface Central does not answer.
 pub const UNREACHABLE: &str =
@@ -149,7 +149,7 @@ fn device_section(key: &str, devices: &[&Device], state: &DeviceState, prefs: &P
     let controls = match now {
         None => vec![status("Not supported yet")],
         Some(now) => {
-            let device = prefs.device(key, &state.models_of(key));
+            let device = prefs.device(key, state.model_in(key));
             let follows = device.follow.map_or(LIKE_REST, Follow::key);
             let mut controls = vec![
                 Control {
@@ -172,16 +172,25 @@ fn device_section(key: &str, devices: &[&Device], state: &DeviceState, prefs: &P
     };
     Section {
         key: key.into(),
-        title: title_of(key, devices.len()),
+        title: title_of(devices),
         controls,
     }
 }
 
-/// A device section's title: its key, the name, and how many share it.
-fn title_of(key: &str, count: usize) -> String {
-    match count {
-        0 | 1 => key.to_string(),
-        _ => format!("{key} × {count}"),
+/// A device section's title: the name given in Intiface with the model, or the
+/// model alone, and how many share it.
+fn title_of(devices: &[&Device]) -> String {
+    let Some(first) = devices.first() else {
+        return String::new();
+    };
+    let model = model_of(first);
+    let name = match &first.own_name {
+        Some(name) => format!("{name} ({model})"),
+        None => model.to_string(),
+    };
+    match devices.len() {
+        1 => name,
+        count => format!("{name} × {count}"),
     }
 }
 
@@ -193,7 +202,7 @@ pub fn sections(connection: Status, prefs: &Prefs, state: Option<&DeviceState>) 
     };
 
     for (key, devices) in state.groups() {
-        sections.push(device_section(key, &devices, state, prefs));
+        sections.push(device_section(&key, &devices, state, prefs));
     }
     sections
 }
