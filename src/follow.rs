@@ -91,19 +91,18 @@ impl Follower {
     }
 }
 
-/// One follower per mode, so each device can follow its own.
-pub struct Followers {
-    level: Follower,
-    low: Follower,
-    beat: Follower,
-}
+/// How many modes there are.
+const MODES: usize = Follow::ALL.len();
+
+/// One follower per mode, in the order of `Follow::ALL`, so each device can
+/// follow its own.
+pub struct Followers([Follower; MODES]);
 
 /// What each mode drives at, from 0 to 1.
-#[derive(Debug, Clone, Copy, Default)]
+#[derive(Debug, Clone, Copy)]
 pub struct Levels {
-    level: f32,
-    low: f32,
-    beat: f32,
+    /// Each mode with its value.
+    values: [(Follow, f32); MODES],
     /// Whether a beat came in the frames just fed.
     hit: bool,
 }
@@ -114,38 +113,32 @@ impl Levels {
     }
 
     pub fn get(&self, follow: Follow) -> f32 {
-        match follow {
-            Follow::Level => self.level,
-            Follow::Low => self.low,
-            Follow::Beat => self.beat,
-        }
+        self.values
+            .iter()
+            .find_map(|(held, value)| (*held == follow).then_some(*value))
+            .unwrap_or(0.0)
     }
 }
 
 impl Default for Followers {
     fn default() -> Self {
-        Followers {
-            level: Follower::new(Follow::Level),
-            low: Follower::new(Follow::Low),
-            beat: Follower::new(Follow::Beat),
-        }
+        Followers(Follow::ALL.map(Follower::new))
     }
 }
 
 impl Followers {
     pub fn feed(&mut self, samples: &[Sample]) -> Levels {
         Levels {
-            level: self.level.feed(samples),
-            low: self.low.feed(samples),
-            beat: self.beat.feed(samples),
+            values: self
+                .0
+                .each_mut()
+                .map(|follower| (follower.follow, follower.feed(samples))),
             hit: samples.iter().any(|sample| sample.beat),
         }
     }
 
     pub fn reset(&mut self) {
-        self.level.reset();
-        self.low.reset();
-        self.beat.reset();
+        self.0.iter_mut().for_each(Follower::reset);
     }
 }
 
@@ -231,6 +224,22 @@ mod tests {
         assert!(levels.get(Follow::Low) > 0.4);
         followers.reset();
         assert_eq!(followers.feed(&[]).get(Follow::Beat), 0.0);
+    }
+
+    #[test]
+    fn a_reset_silences_every_mode() {
+        let mut followers = Followers::default();
+        let all = Sample {
+            level: 1.0,
+            low: 1.0,
+            beat: true,
+        };
+        let levels = followers.feed(&[all]);
+        assert!(Follow::ALL.iter().all(|follow| levels.get(*follow) > 0.0));
+
+        followers.reset();
+        let levels = followers.feed(&[]);
+        assert!(Follow::ALL.iter().all(|follow| levels.get(*follow) == 0.0));
     }
 
     #[test]
