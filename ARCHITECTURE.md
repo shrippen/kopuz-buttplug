@@ -31,7 +31,7 @@ pauses.
 ## Layers
 
 ```text
-            kopuz calls: open, check, audio, playback, panel, control change
+            kopuz calls: open, check, audio, playback, tick, panel, control change
                          |
  entry      src/lib.rs  --- the only block that touches kopuz's network ---> kopuz
                          |
