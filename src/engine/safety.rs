@@ -464,3 +464,26 @@ fn a_test_of_one_device_does_not_stop_the_others() {
     engine.tick();
     assert_eq!(kinds(&tap.heard()), ["StopAllDevices"]);
 }
+
+#[test]
+fn pressing_test_again_and_again_does_not_put_off_the_stop() {
+    // A test that runs, and one its limit refuses.
+    for limit in [100.0, 15.0] {
+        let (mut engine, tap) = engine_with(&[DEVICE, COARSE]);
+        engine.act(COARSE_NAME, prefs::LIMIT, limit, "").unwrap();
+        play(&mut engine);
+        tap.heard();
+
+        // The music has ended; the pauses between the tests add up.
+        for _ in 0..3 {
+            let _ = engine.act(COARSE_NAME, prefs::TEST, 0.0, "");
+            sleep(DRY_AFTER / 2);
+            engine.tick();
+        }
+        let heard = tap.heard();
+        assert!(
+            kinds(&heard).contains(&"StopAllDevices"),
+            "{limit} %: {heard:?}"
+        );
+    }
+}

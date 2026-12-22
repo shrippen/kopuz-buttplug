@@ -161,7 +161,7 @@ pub struct Trail {
     /// When the last call came, and the one before it.
     now: Option<Instant>,
     before: Option<Instant>,
-    /// Since when no music has come.
+    /// Since when no music has come, but for the time it was held up.
     quiet_since: Option<Instant>,
 }
 
@@ -208,9 +208,9 @@ impl Trail {
             .is_some_and(|since| now.duration_since(since) >= wait)
     }
 
-    /// Waits for music anew after the plugin itself held it up until `now`.
-    pub fn excuse(&mut self, now: Instant) {
-        self.quiet_since = self.quiet_since.map(|_| now);
+    /// Leaves out `held`, a time in which the plugin itself let no music in.
+    pub fn excuse(&mut self, held: Duration) {
+        self.quiet_since = self.quiet_since.map(|since| since + held);
     }
 
     /// Forgets everything, so nothing from before is felt later.
