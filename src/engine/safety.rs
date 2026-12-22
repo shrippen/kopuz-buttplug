@@ -448,36 +448,19 @@ fn a_running_device_with_a_minimum_stays_on_through_quiet_music() {
 }
 
 #[test]
-fn a_test_of_one_device_does_not_stop_the_others() {
-    let (mut engine, tap) = engine_with(&[DEVICE, COARSE]);
-    play(&mut engine);
-    tap.heard();
-
-    // The test holds up the plugin, and the music with it.
-    engine.act(COARSE_NAME, prefs::TEST, 0.0, "").unwrap();
-    engine.tick();
-    let heard = tap.heard();
-    assert!(!kinds(&heard).contains(&"StopAllDevices"), "{heard:?}");
-
-    // Music that really ended meanwhile still stops them.
-    sleep(DRY_AFTER);
-    engine.tick();
-    assert_eq!(kinds(&tap.heard()), ["StopAllDevices"]);
-}
-
-#[test]
 fn pressing_test_again_and_again_does_not_put_off_the_stop() {
-    // A test that runs, and one its limit refuses.
-    for limit in [100.0, 15.0] {
+    // One test that runs takes longer than the wait for music; one its limit
+    // refuses takes no time.
+    for (limit, presses) in [(100.0, 1), (15.0, 7)] {
         let (mut engine, tap) = engine_with(&[DEVICE, COARSE]);
         engine.act(COARSE_NAME, prefs::LIMIT, limit, "").unwrap();
         play(&mut engine);
         tap.heard();
 
-        // The music has ended; the pauses between the tests add up.
-        for _ in 0..3 {
+        // The music has ended.
+        for _ in 0..presses {
             let _ = engine.act(COARSE_NAME, prefs::TEST, 0.0, "");
-            sleep(DRY_AFTER / 2);
+            sleep(CALL);
             engine.tick();
         }
         let heard = tap.heard();

@@ -33,7 +33,7 @@
   overall strength and its own at 100 %; before, 50 % was enough.
 - A device no longer starts again after a pause from music kopuz still had
   queued, and it stops when the music ends without a pause, as between two
-  tracks.
+  tracks. Testing one device can therefore stop the others for a moment.
 - A device Intiface reports an error for is stopped and left alone for two
   seconds.
 - A stroker switched from the beat to the loudness or the bass moves to the

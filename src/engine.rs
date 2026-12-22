@@ -238,18 +238,16 @@ impl<C: Connect> Engine<C> {
                 "that device is not connected".into(),
             ));
         }
-        let began = Instant::now();
-        let tested = session.test(&indices, value, TEST_HOLD);
-        // No music came in meanwhile, which does not mean it ended.
-        self.trail.excuse(began.elapsed());
-        tested.map_err(|error| match error {
-            TestError::Undrivable => SourceError::Backend(UNDRIVABLE.into()),
-            TestError::TooWeak => SourceError::InvalidInput(TOO_WEAK.into()),
-            TestError::Send(why) => {
-                self.fail(&why);
-                SourceError::Backend(why)
-            }
-        })
+        session
+            .test(&indices, value, TEST_HOLD)
+            .map_err(|error| match error {
+                TestError::Undrivable => SourceError::Backend(UNDRIVABLE.into()),
+                TestError::TooWeak => SourceError::InvalidInput(TOO_WEAK.into()),
+                TestError::Send(why) => {
+                    self.fail(&why);
+                    SourceError::Backend(why)
+                }
+            })
     }
 
     /// The music paused or stopped.

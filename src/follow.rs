@@ -161,14 +161,11 @@ pub struct Trail {
     /// When the last call came, and the one before it.
     now: Option<Instant>,
     before: Option<Instant>,
-    /// Since when no music has come, but for the time it was held up.
-    quiet_since: Option<Instant>,
 }
 
 impl Trail {
     pub fn push(&mut self, now: Instant, levels: Levels) {
         self.before = self.now.replace(now);
-        self.quiet_since = Some(now);
         self.past.push_back((now, levels));
 
         let Some(before) = self.before else {
@@ -204,13 +201,8 @@ impl Trail {
 
     /// Whether music came once and none has for `wait`.
     pub fn ran_dry(&self, now: Instant, wait: Duration) -> bool {
-        self.quiet_since
-            .is_some_and(|since| now.duration_since(since) >= wait)
-    }
-
-    /// Leaves out `held`, a time in which the plugin itself let no music in.
-    pub fn excuse(&mut self, held: Duration) {
-        self.quiet_since = self.quiet_since.map(|since| since + held);
+        self.now
+            .is_some_and(|last| now.duration_since(last) >= wait)
     }
 
     /// Forgets everything, so nothing from before is felt later.
