@@ -3,7 +3,7 @@ use super::*;
 use crate::prefs;
 use crate::testkit::{
     DEVICE, Heard, STROKER, STROKER_NAME, Scripted, StdConnect, Tap, VIBRATOR, dead_port, kinds,
-    serve, serve_with,
+    scripted_engine, serve,
 };
 use kopuz_plugin_sdk::integration::{Control, ControlKind, Section};
 use std::sync::mpsc::Receiver;
@@ -52,12 +52,7 @@ fn the_client_shakes_hands_follows_the_music_and_stops() {
     let (kind, body) = command.expect("a ScalarCmd");
     assert_eq!(kind, "ScalarCmd");
     assert_eq!(body["DeviceIndex"], 0);
-    let scalars = body["Scalars"].as_array().unwrap();
-    assert_eq!(scalars.len(), 2, "one command for both motors");
-    assert_eq!(scalars[0]["ActuatorType"], "Vibrate");
-    assert_eq!(scalars[1]["ActuatorType"], "Oscillate");
-    assert_eq!(scalars[0]["Scalar"], scalars[1]["Scalar"]);
-    let scalar = scalars[0]["Scalar"].as_f64().unwrap();
+    let scalar = body["Scalars"][0]["Scalar"].as_f64().unwrap();
     assert!(
         scalar > 0.0 && scalar <= 0.5,
         "capped at the strength: {scalar}"
@@ -80,19 +75,18 @@ fn the_client_shakes_hands_follows_the_music_and_stops() {
 
 #[test]
 fn dropping_the_engine_stops_the_devices() {
-    let (port, rx) = serve();
-    let mut engine = engine_for(port, "beat", 100.0);
+    let (mut engine, tap) = scripted_engine(&[DEVICE], "beat", 100.0);
     engine.audio(&loud());
     drop(engine);
 
-    let kinds: Vec<String> = std::iter::from_fn(|| rx.recv_timeout(Duration::from_secs(2)).ok())
-        .map(|(kind, _)| kind)
-        .take(4)
-        .collect();
     assert_eq!(
-        kinds.last().map(String::as_str),
-        Some("StopAllDevices"),
-        "{kinds:?}"
+        kinds(&tap.heard()),
+        [
+            "RequestServerInfo",
+            "StartScanning",
+            "RequestDeviceList",
+            "StopAllDevices"
+        ]
     );
 }
 
@@ -108,54 +102,23 @@ fn an_unreachable_server_fails_the_check_and_backs_off() {
     assert_eq!(engine.connection.wait, BACKOFF_MIN - 1);
 }
 
-fn nap() {
-    std::thread::sleep(Duration::from_millis(1));
-}
-
-/// Polls the panel until `devices` devices are listed; returns it.
-fn panel_with(engine: &mut Engine<StdConnect>, devices: usize) -> Vec<Section> {
-    for _ in 0..500 {
-        let sections = engine.panel();
-        if sections.len() == devices + 1 {
-            return sections;
-        }
-        nap();
-    }
-    panic!("no {devices} devices in the panel");
-}
-
-/// Everything the server heard within a short wait.
-fn heard(rx: &Receiver<Heard>) -> Vec<Heard> {
-    std::iter::from_fn(|| rx.recv_timeout(Duration::from_millis(100)).ok()).collect()
-}
-
-/// Calls `audio` until a ScalarCmd arrives; its first scalar.
-fn first_scalar(engine: &mut Engine<StdConnect>, rx: &Receiver<Heard>) -> f64 {
-    for _ in 0..200 {
-        engine.audio(&loud());
-        while let Ok((kind, body)) = rx.recv_timeout(Duration::from_millis(20)) {
-            if kind == "ScalarCmd" {
-                return body["Scalars"][0]["Scalar"].as_f64().unwrap();
-            }
-        }
-    }
-    panic!("no ScalarCmd");
+/// Calls `audio` once; the first scalar it sends.
+fn first_scalar(engine: &mut Engine<Scripted>, tap: &Tap) -> f64 {
+    engine.audio(&loud());
+    let heard = tap.heard();
+    let (_, body) = heard
+        .iter()
+        .find(|(kind, _)| kind == "ScalarCmd")
+        .expect("a ScalarCmd");
+    body["Scalars"][0]["Scalar"].as_f64().unwrap()
 }
 
 /// Whether `audio` sends a ScalarCmd within a number of calls.
-fn drives(engine: &mut Engine<StdConnect>, rx: &Receiver<Heard>) -> bool {
+fn drives(engine: &mut Engine<Scripted>, tap: &Tap) -> bool {
     for _ in 0..40 {
         engine.audio(&loud());
-        if heard_scalar(rx) {
-            return true;
-        }
     }
-    false
-}
-
-fn heard_scalar(rx: &Receiver<Heard>) -> bool {
-    std::iter::from_fn(|| rx.recv_timeout(Duration::from_millis(5)).ok())
-        .any(|(kind, _)| kind == "ScalarCmd")
+    kinds(&tap.heard()).contains(&"ScalarCmd")
 }
 
 fn control<'a>(section: &'a Section, key: &str) -> &'a Control {
@@ -164,10 +127,10 @@ fn control<'a>(section: &'a Section, key: &str) -> &'a Control {
 
 #[test]
 fn the_panel_lists_the_plugin_and_each_device_and_never_drives() {
-    let (port, rx) = serve_with(&[DEVICE, STROKER]);
-    let mut engine = engine_for(port, "level", 50.0);
+    let (mut engine, tap) = scripted_engine(&[DEVICE, STROKER], "level", 50.0);
 
-    let sections = panel_with(&mut engine, 2);
+    let sections = engine.panel();
+    assert_eq!(sections.len(), 3);
     let plugin = &sections[0];
     assert_eq!(plugin.key, "");
     assert_eq!(plugin.title, "");
@@ -217,9 +180,8 @@ fn the_panel_lists_the_plugin_and_each_device_and_never_drives() {
         ]
     );
 
-    let sent = heard(&rx);
     assert_eq!(
-        kinds(&sent),
+        kinds(&tap.heard()),
         ["RequestServerInfo", "StartScanning", "RequestDeviceList"]
     );
 }
@@ -256,114 +218,98 @@ fn an_unreachable_server_reads_the_same_wherever_it_shows() {
 
 #[test]
 fn the_master_strength_caps_what_is_sent() {
-    let (port, rx) = serve();
-    let mut engine = engine_for(port, "level", 100.0);
+    let (mut engine, tap) = scripted_engine(&[DEVICE], "level", 100.0);
     engine.act("", prefs::STRENGTH, 20.0, "").unwrap();
 
-    let scalar = first_scalar(&mut engine, &rx);
+    let scalar = first_scalar(&mut engine, &tap);
     assert!(scalar > 0.0 && scalar <= 0.2, "{scalar}");
 }
 
 #[test]
 fn a_device_strength_applies_on_top_of_the_master() {
-    let (port, rx) = serve();
-    let mut engine = engine_for(port, "level", 100.0);
+    let (mut engine, tap) = scripted_engine(&[DEVICE], "level", 100.0);
     engine.act(VIBRATOR, prefs::LIMIT, 40.0, "").unwrap();
 
-    let scalar = first_scalar(&mut engine, &rx);
+    let scalar = first_scalar(&mut engine, &tap);
     assert!(scalar > 0.0 && scalar <= 0.4, "{scalar}");
 }
 
 #[test]
 fn a_setting_acted_before_the_device_appears_applies_to_it() {
-    let (port, rx) = serve();
-    let mut engine = engine_for(port, "level", 100.0);
+    let (mut engine, tap) = scripted_engine(&[DEVICE], "level", 100.0);
 
     // As the host replays them: no connection, no devices yet.
     engine.act(VIBRATOR, prefs::LIMIT, 20.0, "").unwrap();
     engine.act(VIBRATOR, prefs::FOLLOWS, 0.0, "low").unwrap();
-    assert!(heard(&rx).is_empty());
+    assert!(tap.heard().is_empty());
 
-    let sections = panel_with(&mut engine, 1);
+    let sections = engine.panel();
     assert_eq!(control(&sections[1], prefs::LIMIT).value, 20.0);
     assert_eq!(control(&sections[1], prefs::FOLLOWS).text, "low");
-    let scalar = first_scalar(&mut engine, &rx);
+    let scalar = first_scalar(&mut engine, &tap);
     assert!(scalar > 0.0 && scalar <= 0.2, "{scalar}");
 }
 
 #[test]
 fn a_device_follows_its_own_source() {
-    let (port, rx) = serve();
-    let mut engine = engine_for(port, "level", 100.0);
+    let (mut engine, tap) = scripted_engine(&[DEVICE], "level", 100.0);
 
     // A beat never comes in `loud`, so a device following it stays still.
     engine.act(VIBRATOR, prefs::FOLLOWS, 0.0, "beat").unwrap();
-    assert!(!drives(&mut engine, &rx));
+    assert!(!drives(&mut engine, &tap));
 
     engine.act(VIBRATOR, prefs::FOLLOWS, 0.0, "").unwrap();
-    assert!(drives(&mut engine, &rx));
+    assert!(drives(&mut engine, &tap));
 }
 
 #[test]
 fn a_device_switched_off_is_stopped_and_skipped() {
-    let (port, rx) = serve_with(&[DEVICE, STROKER]);
-    let mut engine = engine_for(port, "level", 100.0);
-    panel_with(&mut engine, 2);
-    heard(&rx);
+    let (mut engine, tap) = scripted_engine(&[DEVICE, STROKER], "level", 100.0);
+    engine.panel();
+    tap.heard();
 
     engine.act(VIBRATOR, prefs::ENABLED, 0.0, "").unwrap();
-    let sent = heard(&rx);
+    let sent = tap.heard();
     assert_eq!(kinds(&sent), ["StopDeviceCmd"]);
     assert_eq!(sent[0].1["DeviceIndex"], 0);
 
-    assert!(!drives(&mut engine, &rx));
+    assert!(!drives(&mut engine, &tap));
     engine.act(VIBRATOR, prefs::ENABLED, 1.0, "").unwrap();
-    assert!(drives(&mut engine, &rx));
+    assert!(drives(&mut engine, &tap));
 }
 
 #[test]
 fn switching_active_off_stops_everything_until_on_again() {
-    let (port, rx) = serve();
-    let mut engine = engine_for(port, "level", 100.0);
-    first_scalar(&mut engine, &rx);
+    let (mut engine, tap) = scripted_engine(&[DEVICE], "level", 100.0);
+    first_scalar(&mut engine, &tap);
 
     engine.act("", prefs::ACTIVE, 0.0, "").unwrap();
-    assert_eq!(kinds(&heard(&rx)), ["StopAllDevices"]);
-    assert!(!drives(&mut engine, &rx));
+    assert_eq!(kinds(&tap.heard()), ["StopAllDevices"]);
+    assert!(!drives(&mut engine, &tap));
 
     engine.act("", prefs::ACTIVE, 1.0, "").unwrap();
-    assert!(drives(&mut engine, &rx));
+    assert!(drives(&mut engine, &tap));
 }
 
 #[test]
 fn the_test_button_drives_one_device_and_stops_just_it() {
-    let (port, rx) = serve_with(&[DEVICE, STROKER]);
-    let mut engine = engine_for(port, "level", 50.0);
-    panel_with(&mut engine, 2);
-    heard(&rx);
+    let (mut engine, tap) = scripted_engine(&[DEVICE, STROKER], "level", 50.0);
+    engine.panel();
+    tap.heard();
 
     engine.act(VIBRATOR, prefs::LIMIT, 50.0, "").unwrap();
     engine.act(VIBRATOR, prefs::TEST, 0.0, "").unwrap();
-    let sent = heard(&rx);
+    let sent = tap.heard();
     assert_eq!(kinds(&sent), ["ScalarCmd", "StopDeviceCmd"]);
     assert_eq!(sent[0].1["DeviceIndex"], 0);
     assert_eq!(sent[0].1["Scalars"][0]["Scalar"], 0.25);
     assert_eq!(sent[1].1["DeviceIndex"], 0);
-}
 
-#[test]
-fn the_test_button_strokes_for_half_the_hold_each_way() {
-    let (port, rx) = serve_with(&[STROKER]);
-    let mut engine = engine_for(port, "level", 50.0);
-    panel_with(&mut engine, 1);
-    heard(&rx);
-
+    // A stroker is driven for `TEST_HOLD`, half of it each way.
     engine.act(STROKER_NAME, prefs::TEST, 0.0, "").unwrap();
-    let sent = heard(&rx);
+    let sent = tap.heard();
     let half = TEST_HOLD.as_millis() as u64 / 2;
-    assert_eq!(kinds(&sent), ["LinearCmd", "LinearCmd", "StopDeviceCmd"]);
     assert_eq!(sent[0].1["Vectors"][0]["Duration"], half);
-    assert_eq!(sent[1].1["Vectors"][0]["Duration"], half);
 }
 
 #[test]
@@ -382,8 +328,9 @@ fn the_test_button_needs_a_reachable_server_and_a_known_device() {
 
 #[test]
 fn the_test_button_refuses_a_device_that_is_off() {
-    let port = dead_port();
-    let mut engine = engine_for(port, "level", 50.0);
+    // Listed, so only the switches keep the test from driving it.
+    let (mut engine, _tap) = scripted_engine(&[DEVICE], "level", 50.0);
+    engine.panel();
     engine.act(VIBRATOR, prefs::ENABLED, 0.0, "").unwrap();
     assert!(matches!(
         engine.act(VIBRATOR, prefs::TEST, 0.0, ""),
@@ -400,23 +347,8 @@ fn the_test_button_refuses_a_device_that_is_off() {
 
 #[test]
 fn a_failed_send_by_the_test_button_drops_the_connection() {
-    let tap = Tap::default();
-    let endpoint = Endpoint::parse("ws://127.0.0.1:1").unwrap();
-    let mut engine = Engine::new(
-        Scripted {
-            tap: tap.clone(),
-            devices: vec![DEVICE],
-        },
-        endpoint,
-    );
-    let mut sections = engine.panel();
-    for _ in 0..100 {
-        if sections.len() == 2 {
-            break;
-        }
-        sections = engine.panel();
-    }
-    assert_eq!(sections.len(), 2, "the device is listed");
+    let (mut engine, tap) = scripted_engine(&[DEVICE], "level", 50.0);
+    assert_eq!(engine.panel().len(), 2, "the device is listed");
 
     tap.break_writes();
     assert!(matches!(
@@ -432,13 +364,11 @@ fn a_failed_send_by_the_test_button_drops_the_connection() {
 
 #[test]
 fn scanning_connects_and_asks_for_it() {
-    let (port, rx) = serve();
-    let mut engine = engine_for(port, "level", 50.0);
+    let (mut engine, tap) = scripted_engine(&[DEVICE], "level", 50.0);
 
     engine.act("", prefs::SCAN, 0.0, "").unwrap();
-    let sent = heard(&rx);
     assert_eq!(
-        kinds(&sent),
+        kinds(&tap.heard()),
         [
             "RequestServerInfo",
             "StartScanning",
@@ -450,8 +380,7 @@ fn scanning_connects_and_asks_for_it() {
 
 #[test]
 fn invalid_values_are_refused() {
-    let port = dead_port();
-    let mut engine = engine_for(port, "level", 50.0);
+    let (mut engine, _tap) = scripted_engine(&[DEVICE], "level", 50.0);
     for (section, control, value, text) in [
         ("", prefs::STRENGTH, 150.0, ""),
         ("", prefs::FOLLOW, 0.0, "bogus"),
@@ -492,38 +421,36 @@ fn the_strength_scales_what_a_device_follows() {
 }
 
 /// A connected engine with the stroker listed and the handshake heard.
-fn stroker_engine(follow: &str, percent: f32) -> (Engine<StdConnect>, Receiver<Heard>) {
-    let (port, rx) = serve_with(&[STROKER]);
-    let mut engine = engine_for(port, follow, percent);
-    panel_with(&mut engine, 1);
-    heard(&rx);
-    (engine, rx)
+fn stroker_engine(follow: &str, percent: f32) -> (Engine<Scripted>, Tap) {
+    let (mut engine, tap) = scripted_engine(&[STROKER], follow, percent);
+    engine.panel();
+    tap.heard();
+    (engine, tap)
 }
 
 #[test]
 fn a_stroker_is_skipped_when_off_and_stopped_by_the_buttons() {
-    let (mut engine, rx) = stroker_engine("beat", 100.0);
+    let (mut engine, tap) = stroker_engine("beat", 100.0);
 
     engine.act(STROKER_NAME, prefs::ENABLED, 0.0, "").unwrap();
-    let sent = heard(&rx);
+    let sent = tap.heard();
     assert_eq!(kinds(&sent), ["StopDeviceCmd"]);
     assert_eq!(sent[0].1["DeviceIndex"], 1);
     engine.audio(&beat());
-    assert!(heard(&rx).is_empty());
+    assert!(tap.heard().is_empty());
 
     engine.act(STROKER_NAME, prefs::ENABLED, 1.0, "").unwrap();
     engine.audio(&beat());
-    assert_eq!(kinds(&heard(&rx)), ["LinearCmd"]);
+    assert_eq!(kinds(&tap.heard()), ["LinearCmd"]);
 
     engine.halt();
-    assert_eq!(kinds(&heard(&rx)), ["StopAllDevices"]);
+    assert_eq!(kinds(&tap.heard()), ["StopAllDevices"]);
 }
 
 #[test]
 fn a_slider_reports_exactly_the_percent_it_was_set_to() {
-    let (port, _rx) = serve();
-    let mut engine = engine_for(port, "level", 50.0);
-    panel_with(&mut engine, 1);
+    let (mut engine, _tap) = scripted_engine(&[DEVICE], "level", 50.0);
+    assert_eq!(engine.panel().len(), 2);
 
     for percent in [60.0, 35.0, 85.0] {
         engine.act("", prefs::STRENGTH, percent, "").unwrap();

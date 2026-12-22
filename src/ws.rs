@@ -371,54 +371,9 @@ impl<L: Link> WebSocket<L> {
 }
 
 #[cfg(test)]
-pub mod testing {
-    use super::*;
-    use std::net::TcpStream;
-
-    /// A scripted stream: reads what it was given, then reports a timeout.
-    pub struct Pipe {
-        pub input: Vec<u8>,
-        pub output: Vec<u8>,
-    }
-
-    impl Read for Pipe {
-        fn read(&mut self, buf: &mut [u8]) -> io::Result<usize> {
-            if self.input.is_empty() {
-                return Err(io::ErrorKind::WouldBlock.into());
-            }
-            let n = buf.len().min(self.input.len());
-            buf[..n].copy_from_slice(&self.input[..n]);
-            self.input.drain(..n);
-            Ok(n)
-        }
-    }
-
-    impl Write for Pipe {
-        fn write(&mut self, buf: &[u8]) -> io::Result<usize> {
-            self.output.extend_from_slice(buf);
-            Ok(buf.len())
-        }
-
-        fn flush(&mut self) -> io::Result<()> {
-            Ok(())
-        }
-    }
-
-    impl Link for Pipe {
-        fn set_read_timeout(&mut self, _: Option<Duration>) {}
-    }
-
-    impl Link for TcpStream {
-        fn set_read_timeout(&mut self, timeout: Option<Duration>) {
-            TcpStream::set_read_timeout(self, timeout).expect("set timeout");
-        }
-    }
-}
-
-#[cfg(test)]
 mod tests {
-    use super::testing::Pipe;
     use super::*;
+    use crate::testkit::Pipe;
 
     const WAIT: Duration = Duration::from_millis(1);
     const UPGRADE: &str = "HTTP/1.1 101 Switching Protocols\r\nUpgrade: websocket\r\n\r\n";

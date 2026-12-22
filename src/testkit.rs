@@ -1,5 +1,5 @@
-//! Test doubles: an Intiface server over TCP and over memory, and the
-//! devices it lists.
+//! Test doubles: an Intiface server over TCP and over memory, the devices
+//! it lists, and the streams and engine the tests run on.
 
 use std::io::{self, Read, Write};
 use std::net::{TcpListener, TcpStream};
@@ -10,9 +10,9 @@ use std::time::Duration;
 
 use serde_json::{Value, json};
 
-use crate::engine::Connect;
+use crate::engine::{Connect, Engine};
+use crate::prefs;
 use crate::session::Session;
-use crate::ws::testing::Pipe;
 use crate::ws::{Endpoint, Link, OP_CLOSE, OP_TEXT, decode_frame, encode_frame};
 
 /// A message a client sent: its type name and body.
@@ -77,17 +77,13 @@ pub fn dead_port() -> u16 {
     listener.local_addr().unwrap().port()
 }
 
-/// A server with one simulated vibrator; see `serve_with`.
-pub fn serve() -> (u16, Receiver<Heard>) {
-    serve_with(&[DEVICE])
-}
-
 /// A server on a free port that upgrades, answers the handshake and the
-/// device request with `devices`, and reports each message it receives.
-pub fn serve_with(devices: &[&str]) -> (u16, Receiver<Heard>) {
+/// device request with `DEVICE`, and reports each message it receives. One
+/// test uses it, for the real connection; the others run over `Wire`.
+pub fn serve() -> (u16, Receiver<Heard>) {
     let listener = TcpListener::bind("127.0.0.1:0").unwrap();
     let port = listener.local_addr().unwrap().port();
-    let list = device_list(devices);
+    let list = device_list(&[DEVICE]);
     let (tx, rx) = channel();
     std::thread::spawn(move || {
         let (mut stream, _) = listener.accept().unwrap();
@@ -124,6 +120,12 @@ pub fn serve_with(devices: &[&str]) -> (u16, Receiver<Heard>) {
     (port, rx)
 }
 
+impl Link for TcpStream {
+    fn set_read_timeout(&mut self, timeout: Option<Duration>) {
+        TcpStream::set_read_timeout(self, timeout).expect("set timeout");
+    }
+}
+
 /// Connects over TCP, as the plugin does in the host.
 pub struct StdConnect;
 
@@ -133,6 +135,39 @@ impl Connect for StdConnect {
     fn connect(&self, endpoint: &Endpoint) -> io::Result<TcpStream> {
         TcpStream::connect((endpoint.host.as_str(), endpoint.port))
     }
+}
+
+/// A scripted stream: reads what it was given, then reports a timeout.
+pub struct Pipe {
+    pub input: Vec<u8>,
+    pub output: Vec<u8>,
+}
+
+impl Read for Pipe {
+    fn read(&mut self, buf: &mut [u8]) -> io::Result<usize> {
+        if self.input.is_empty() {
+            return Err(io::ErrorKind::WouldBlock.into());
+        }
+        let n = buf.len().min(self.input.len());
+        buf[..n].copy_from_slice(&self.input[..n]);
+        self.input.drain(..n);
+        Ok(n)
+    }
+}
+
+impl Write for Pipe {
+    fn write(&mut self, buf: &[u8]) -> io::Result<usize> {
+        self.output.extend_from_slice(buf);
+        Ok(buf.len())
+    }
+
+    fn flush(&mut self) -> io::Result<()> {
+        Ok(())
+    }
+}
+
+impl Link for Pipe {
+    fn set_read_timeout(&mut self, _: Option<Duration>) {}
 }
 
 /// What a test sees of a `Wire`: what the client wrote, a way to have the
@@ -261,4 +296,23 @@ pub fn wired(devices: &[&str]) -> (Session<Wire>, Tap) {
     let session = Session::open(Wire::new(devices, tap.clone()), &endpoint, 1).unwrap();
     tap.heard();
     (session, tap)
+}
+
+/// An engine on a `Wire` listing `devices`, following `follow` (a choice
+/// value) at `percent` strength. It connects on its first call.
+pub fn scripted_engine(
+    devices: &[&'static str],
+    follow: &str,
+    percent: f32,
+) -> (Engine<Scripted>, Tap) {
+    let tap = Tap::default();
+    let endpoint = Endpoint::parse("ws://127.0.0.1:1").unwrap();
+    let connector = Scripted {
+        tap: tap.clone(),
+        devices: devices.to_vec(),
+    };
+    let mut engine = Engine::new(connector, endpoint);
+    engine.act("", prefs::STRENGTH, percent, "").unwrap();
+    engine.act("", prefs::FOLLOW, 0.0, follow).unwrap();
+    (engine, tap)
 }

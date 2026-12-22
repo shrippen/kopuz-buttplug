@@ -237,6 +237,7 @@ fn the_test_strokes_a_stroker_out_and_back_then_stops_it() {
     assert_eq!(position(&sent[0].1), 0.75);
     assert_eq!(position(&sent[1].1), 0.25);
     assert_eq!(duration(&sent[0].1), GAP.as_millis() as u64 / 2);
+    assert_eq!(duration(&sent[1].1), GAP.as_millis() as u64 / 2);
     assert_eq!(sent[2].1["DeviceIndex"], 1);
 }
 

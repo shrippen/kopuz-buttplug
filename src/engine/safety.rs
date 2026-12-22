@@ -6,7 +6,7 @@ use super::*;
 use crate::prefs;
 use crate::testkit::{
     COARSE, COARSE_NAME, DEVICE, Heard, ROTATOR, ROTATOR_NAME, Scripted, TWIN, TWIN_INDEX, Tap,
-    VIBRATOR, kinds,
+    VIBRATOR, kinds, scripted_engine,
 };
 use std::thread::sleep;
 
@@ -21,18 +21,9 @@ const FADE: u32 = 60;
 
 type TestEngine = Engine<Scripted>;
 
-/// An engine at full strength following the loudness, with `devices` listed.
+/// An engine at full strength following the loudness, on `devices`.
 fn engine_with(devices: &[&'static str]) -> (TestEngine, Tap) {
-    let tap = Tap::default();
-    let endpoint = Endpoint::parse("ws://127.0.0.1:1").unwrap();
-    let connector = Scripted {
-        tap: tap.clone(),
-        devices: devices.to_vec(),
-    };
-    let mut engine = Engine::new(connector, endpoint);
-    engine.act("", prefs::STRENGTH, 100.0, "").unwrap();
-    engine.act("", prefs::FOLLOW, 0.0, "level").unwrap();
-    (engine, tap)
+    scripted_engine(devices, "level", 100.0)
 }
 
 fn loud() -> [Sample; 1] {

@@ -23,7 +23,7 @@ pauses.
 | `src/session.rs` | One live connection to Intiface: handshake, device list, pings, and commands that go out only when a device's step changed. Holds the device state. |
 | `src/protocol.rs` | The Buttplug v3 messages: builds the ones sent, reads the ones received. |
 | `src/ws.rs` | A WebSocket client over any byte stream (`Link`) and the address it connects to. Knows frames and the handshake, and nothing of Buttplug or kopuz. |
-| `src/testkit.rs` | Test only: an Intiface server over TCP and over memory, and the devices it lists. Used by the tests of `engine.rs`, `session.rs` and `protocol.rs`. |
+| `src/testkit.rs` | Test only: an Intiface server over TCP (for the one test of the real connection) and over memory, the devices it lists, and the streams and engine the tests run on. Used by the tests of `engine.rs`, `session.rs`, `protocol.rs` and `ws.rs`. |
 | `src/engine/tests.rs`, `src/session/tests.rs` | Test only: the tests of `engine.rs` and `session.rs`. |
 | `src/engine/safety.rs` | Test only: whatever happens, no device passes its limit and none keeps running. |
 | `scripts/`, `tools/` | Release helpers and the structure check. Not part of the plugin. |
