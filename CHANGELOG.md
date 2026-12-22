@@ -1,5 +1,18 @@
 # Changelog
 
+## Unreleased
+
+### Changed
+
+- Devices with the same name share one section, as nothing reliable tells
+  them apart. What was set for each before carries over: the lowest limit
+  holds for all of them, and one that was off turns the section off.
+
+### Fixed
+
+- A device keeps its strength limit and stays off when a second device of
+  the same name connects.
+
 ## 0.1.1 — 2026-11-29
 
 A failed test of a device no longer leaves a broken connection open.

@@ -62,35 +62,41 @@ pub struct Drive {
     pub beat: Beat,
 }
 
+/// A device's section key in the panel: its name.
+fn key_of(device: &Device) -> &str {
+    match device.name.is_empty() {
+        true => DEFAULT_NAME,
+        false => &device.name,
+    }
+}
+
 impl DeviceState {
     fn sent_step(&self, device: u32, actuator: u32) -> u32 {
         self.sent.get(&(device, actuator)).copied().unwrap_or(0)
     }
 
-    /// Each device's section key in the panel: its name, or `name#index` when
-    /// two devices share a name.
-    pub fn keys(&self) -> BTreeMap<u32, String> {
-        let name_of = |device: &Device| match device.name.is_empty() {
-            true => DEFAULT_NAME.to_string(),
-            false => device.name.clone(),
-        };
-        self.devices
-            .values()
-            .map(|device| {
-                let name = name_of(device);
-                let twins = self.devices.values().filter(|d| name_of(d) == name).count();
-                match twins > 1 {
-                    true => (device.index, format!("{name}#{}", device.index)),
-                    false => (device.index, name),
-                }
-            })
-            .collect()
+    /// The devices by section key, in the order Intiface lists them. Devices of
+    /// one name share a section: Intiface promises no lasting mark to tell them
+    /// apart by, so a limit set for one must hold for both.
+    pub fn groups(&self) -> Vec<(&str, Vec<&Device>)> {
+        let mut groups: Vec<(&str, Vec<&Device>)> = Vec::new();
+        for device in self.devices.values() {
+            let key = key_of(device);
+            match groups.iter_mut().find(|(held, _)| *held == key) {
+                Some((_, devices)) => devices.push(device),
+                None => groups.push((key, vec![device])),
+            }
+        }
+        groups
     }
 
-    pub fn index_of(&self, key: &str) -> Option<u32> {
-        self.keys()
-            .into_iter()
-            .find_map(|(index, name)| (name == key).then_some(index))
+    /// The devices in the section `key`.
+    pub fn indices_of(&self, key: &str) -> Vec<u32> {
+        self.devices
+            .values()
+            .filter(|device| key_of(device) == key)
+            .map(|device| device.index)
+            .collect()
     }
 
     /// The last value sent to a device, from 0 to 1: its strongest actuator,
@@ -326,13 +332,12 @@ impl<L: Link> Session<L> {
 
         let mut commands = Vec::new();
         let now = Instant::now();
-        let keys = self.state.keys();
         let devices: Vec<Device> = self.state.devices.values().cloned().collect();
         for device in devices {
             if !device.supported() || !self.state.gap_passed(&device, now) {
                 continue;
             }
-            let Some(drive) = drive_for(&keys[&device.index]) else {
+            let Some(drive) = drive_for(key_of(&device)) else {
                 continue;
             };
             let scalars = self.state.scalars(&device, drive.value);
@@ -371,38 +376,63 @@ impl<L: Link> Session<L> {
         self.send(&scan)
     }
 
-    pub fn stop_device(&mut self, index: u32) -> Result<(), String> {
-        self.state.forget(index);
-        let stop = protocol::stop_device(self.take_id(), index);
-        self.send(&stop)
+    /// Stops the devices at `indices`; one that cannot be told does not keep
+    /// the others from it.
+    pub fn stop_devices(&mut self, indices: &[u32]) -> Result<(), String> {
+        let mut stopped = Ok(());
+        for index in indices {
+            self.state.forget(*index);
+            let stop = protocol::stop_device(self.take_id(), *index);
+            stopped = stopped.and(self.send(&stop));
+        }
+        stopped
     }
 
-    /// Drives one device at `strength` for `hold`, then stops it; the stop
-    /// goes out even when the drive failed. An axis strokes out and back, each
-    /// in half of `hold`.
-    pub fn test(&mut self, index: u32, strength: f32, hold: Duration) -> Result<(), TestError> {
-        let driven = self.test_drive(index, strength, hold);
-        let stopped = self.stop_device(index).map_err(TestError::Send);
+    /// Drives the devices at `indices` together at `strength` for `hold`, then
+    /// stops them; the stop goes out even when the drive failed. An axis
+    /// strokes out and back, each in half of `hold`.
+    pub fn test(
+        &mut self,
+        indices: &[u32],
+        strength: f32,
+        hold: Duration,
+    ) -> Result<(), TestError> {
+        let driven = self.test_drive(indices, strength, hold);
+        let stopped = self.stop_devices(indices).map_err(TestError::Send);
         // A failed send outranks a refused drive: it must close the link.
         stopped.and(driven)
     }
 
-    fn test_drive(&mut self, index: u32, strength: f32, hold: Duration) -> Result<(), TestError> {
-        let Some(device) = self.state.devices.get(&index).filter(|d| d.supported()) else {
+    fn test_drive(
+        &mut self,
+        indices: &[u32],
+        strength: f32,
+        hold: Duration,
+    ) -> Result<(), TestError> {
+        let devices: Vec<Device> = indices
+            .iter()
+            .filter_map(|index| self.state.devices.get(index))
+            .filter(|device| device.supported())
+            .cloned()
+            .collect();
+        if devices.is_empty() {
             return Err(TestError::Undrivable);
-        };
-        let device = device.clone();
-        let scalars = self.state.scalars(&device, strength);
-        self.send_scalars(index, &scalars)
-            .map_err(TestError::Send)?;
+        }
+        for device in &devices {
+            let scalars = self.state.scalars(device, strength);
+            self.send_scalars(device.index, &scalars)
+                .map_err(TestError::Send)?;
+        }
 
         let half = hold / 2;
         let duration_ms = half.as_millis() as u32;
         let (top, bottom) = stroke_ends(strength);
         for position in [top, bottom] {
-            let strokes = axis_strokes(&device, position, duration_ms);
-            self.send_strokes(index, &strokes)
-                .map_err(TestError::Send)?;
+            for device in &devices {
+                let strokes = axis_strokes(device, position, duration_ms);
+                self.send_strokes(device.index, &strokes)
+                    .map_err(TestError::Send)?;
+            }
             std::thread::sleep(half);
         }
         Ok(())
@@ -507,15 +537,16 @@ mod tests {
     }
 
     #[test]
-    fn devices_sharing_a_name_are_told_apart_by_index() {
+    fn devices_sharing_a_name_share_a_section() {
         let mut state = DeviceState::default();
         for (index, name) in [(0, "Toy"), (1, "Toy"), (2, "Other"), (3, "")] {
             state.devices.insert(index, device(index, name));
         }
-        let keys: Vec<String> = state.keys().into_values().collect();
-        assert_eq!(keys, ["Toy#0", "Toy#1", "Other", "Device"]);
-        assert_eq!(state.index_of("Toy#1"), Some(1));
-        assert_eq!(state.index_of("Toy"), None);
+        let keys: Vec<&str> = state.groups().into_iter().map(|(key, _)| key).collect();
+        assert_eq!(keys, ["Toy", "Other", "Device"]);
+        assert_eq!(state.indices_of("Toy"), [0, 1]);
+        assert_eq!(state.indices_of("Device"), [3]);
+        assert!(state.indices_of("Toy#1").is_empty());
     }
 
     #[test]
@@ -613,7 +644,7 @@ mod tests {
         let (mut session, tap) = wired(&[STROKER]);
         session.poll().unwrap();
 
-        session.test(1, 0.5, GAP).unwrap();
+        session.test(&[1], 0.5, GAP).unwrap();
         let sent = tap.heard();
         assert_eq!(kinds(&sent), ["LinearCmd", "LinearCmd", "StopDeviceCmd"]);
         assert_eq!(position(&sent[0].1), 0.75);
@@ -628,7 +659,7 @@ mod tests {
         session.poll().unwrap();
 
         assert!(matches!(
-            session.test(5, 0.5, GAP),
+            session.test(&[5], 0.5, GAP),
             Err(TestError::Undrivable)
         ));
         assert_eq!(kinds(&tap.heard()), ["StopDeviceCmd"]);
@@ -640,6 +671,9 @@ mod tests {
         session.poll().unwrap();
         tap.break_writes();
 
-        assert!(matches!(session.test(5, 0.5, GAP), Err(TestError::Send(_))));
+        assert!(matches!(
+            session.test(&[5], 0.5, GAP),
+            Err(TestError::Send(_))
+        ));
     }
 }

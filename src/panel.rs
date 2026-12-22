@@ -4,8 +4,10 @@ use kopuz_plugin_sdk::integration::{ChoiceOption, Control, ControlKind, Section,
 
 use crate::follow::Follow;
 use crate::prefs::{
-    ACTIVE, FOLLOW, FOLLOWS, LIKE_REST, NOW, ON, PERCENT, Prefs, SCAN, STATUS, STRENGTH, TEST,
+    ACTIVE, ENABLED, FOLLOW, FOLLOWS, LIKE_REST, LIMIT, NOW, PERCENT, Prefs, SCAN, STATUS,
+    STRENGTH, TEST,
 };
+use crate::protocol::Device;
 use crate::session::DeviceState;
 
 /// Sliders move in steps of this many percent.
@@ -124,8 +126,8 @@ fn device_section(key: &str, title: &str, now: Option<f32>, prefs: &Prefs) -> Se
                     value: now,
                     ..control(NOW, "Level", ControlKind::Meter, Quick::Yes)
                 },
-                toggle(ON, "On", device.on, Quick::No),
-                slider(STRENGTH, "Strength", device.device_cap, Quick::No),
+                toggle(ENABLED, "On", device.on, Quick::No),
+                slider(LIMIT, "Strength", device.device_cap, Quick::No),
                 choice(FOLLOWS, "Follow", follows, true, Quick::No),
                 control(TEST, "Test", ControlKind::Button, Quick::No),
             ]
@@ -138,22 +140,29 @@ fn device_section(key: &str, title: &str, now: Option<f32>, prefs: &Prefs) -> Se
     }
 }
 
-/// The plugin's section, then one per device Intiface knows.
+/// A device section's title: the name, and how many share it.
+fn title_of(devices: &[&Device]) -> String {
+    let name = devices.first().map_or("", |device| device.name.as_str());
+    match devices.len() {
+        0 | 1 => name.to_string(),
+        count => format!("{name} × {count}"),
+    }
+}
+
+/// The plugin's section, then one per device name Intiface knows.
 pub fn sections(connection: Status, prefs: &Prefs, state: Option<&DeviceState>) -> Vec<Section> {
     let mut sections = vec![plugin_section(connection, prefs)];
     let Some(state) = state else {
         return sections;
     };
 
-    let keys = state.keys();
-    for device in state.devices.values() {
-        let now = device.supported().then(|| state.now(device));
-        sections.push(device_section(
-            &keys[&device.index],
-            &device.name,
-            now,
-            prefs,
-        ));
+    for (key, devices) in state.groups() {
+        let now = devices
+            .iter()
+            .filter(|device| device.supported())
+            .map(|device| state.now(device))
+            .reduce(f32::max);
+        sections.push(device_section(key, &title_of(&devices), now, prefs));
     }
     sections
 }

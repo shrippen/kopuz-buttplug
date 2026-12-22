@@ -19,11 +19,12 @@ pauses.
 | `src/engine.rs` | The plugin's logic: feeds the music in, keeps a session open, reopens it with a growing pause after an error, carries out what a control asks for. Defines `Connect`, how a connection is opened. |
 | `src/follow.rs` | Turns what the music sounds like into one strength from 0 to 1 per thing to follow, and a strength into a device step. |
 | `src/prefs.rs` | What the person set: the plugin-wide and per-device values, and what the engine must do after a change. kopuz stores and replays them. |
-| `src/panel.rs` | What kopuz draws: the plugin's own section and one per device, from the settings and the device state. |
+| `src/panel.rs` | What kopuz draws: the plugin's own section and one per device name, from the settings and the device state. |
 | `src/session.rs` | One live connection to Intiface: handshake, device list, pings, and commands that go out only when a device's step changed. Holds the device state. |
 | `src/protocol.rs` | The Buttplug v3 messages: builds the ones sent, reads the ones received. |
 | `src/ws.rs` | A WebSocket client over any byte stream (`Link`) and the address it connects to. Knows frames and the handshake, and nothing of Buttplug or kopuz. |
 | `src/testkit.rs` | Test only: an Intiface server over TCP and over memory, and the devices it lists. Used by the tests of `engine.rs`, `session.rs` and `protocol.rs`. |
+| `src/engine/safety.rs` | Test only: whatever happens, no device passes its limit and none keeps running. |
 | `scripts/`, `tools/` | Release helpers and the structure check. Not part of the plugin. |
 
 ## Layers

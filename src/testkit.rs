@@ -24,6 +24,10 @@ pub const VIBRATOR: &str = "Simulated 2-Motor Vibrator";
 pub const STROKER: &str = r#"{"DeviceIndex":1,"DeviceMessageTimingGap":100,"DeviceMessages":{"LinearCmd":[{"ActuatorType":"Position","FeatureDescriptor":"Linear Axis","StepCount":1000}],"ScalarCmd":[{"ActuatorType":"Position","FeatureDescriptor":"Linear Axis","StepCount":1000}],"StopDeviceCmd":{}},"DeviceName":"Simulated Stroker"}"#;
 pub const STROKER_NAME: &str = "Simulated Stroker";
 
+/// A second device with the name of `DEVICE`.
+pub const TWIN: &str = r#"{"DeviceIndex":7,"DeviceMessageTimingGap":100,"DeviceMessages":{"ScalarCmd":[{"ActuatorType":"Vibrate","FeatureDescriptor":"Motor 1","StepCount":100}],"StopDeviceCmd":{}},"DeviceName":"Simulated 2-Motor Vibrator"}"#;
+pub const TWIN_INDEX: u32 = 7;
+
 /// A device with a vibrator and a position axis.
 pub const HYBRID: &str = r#"{"DeviceIndex":2,"DeviceMessageTimingGap":100,"DeviceMessages":{"LinearCmd":[{"ActuatorType":"Position","FeatureDescriptor":"Axis","StepCount":1000}],"ScalarCmd":[{"ActuatorType":"Vibrate","FeatureDescriptor":"Motor","StepCount":100}],"StopDeviceCmd":{}},"DeviceName":"Hybrid"}"#;
 
@@ -123,17 +127,34 @@ impl Connect for StdConnect {
     }
 }
 
-/// What a test sees of a `Wire`: what the client wrote, and a switch that
-/// makes its writes fail.
+/// What a test sees of a `Wire`: what the client wrote, a way to have the
+/// server say more, and a switch that makes the client's writes fail.
 #[derive(Clone, Default)]
 pub struct Tap {
     broken: Arc<AtomicBool>,
     written: Arc<Mutex<Vec<u8>>>,
+    /// What the server says next, unread so far.
+    said: Arc<Mutex<Vec<u8>>>,
 }
 
 impl Tap {
     pub fn break_writes(&self) {
         self.broken.store(true, Ordering::SeqCst);
+    }
+
+    /// Has the server report `device` as just connected.
+    pub fn add_device(&self, device: &str) {
+        let device: Value = serde_json::from_str(device).unwrap();
+        self.say(json!({ "DeviceAdded": device }));
+    }
+
+    /// Has the server report the device at `index` as gone.
+    pub fn remove_device(&self, index: u32) {
+        self.say(json!({"DeviceRemoved": {"Id": 0, "DeviceIndex": index}}));
+    }
+
+    fn say(&self, message: Value) {
+        self.said.lock().unwrap().extend(packet(message));
     }
 
     /// The messages written since the last call.
@@ -174,6 +195,7 @@ impl Wire {
 
 impl Read for Wire {
     fn read(&mut self, buf: &mut [u8]) -> io::Result<usize> {
+        self.pipe.input.append(&mut self.tap.said.lock().unwrap());
         self.pipe.read(buf)
     }
 }
@@ -196,16 +218,17 @@ impl Link for Wire {
     fn set_read_timeout(&mut self, _: Option<Duration>) {}
 }
 
-/// Connects to a `Wire` listing `DEVICE`, each time anew.
+/// Connects to a `Wire` listing `devices`, each time anew.
 pub struct Scripted {
     pub tap: Tap,
+    pub devices: Vec<&'static str>,
 }
 
 impl Connect for Scripted {
     type Link = Wire;
 
     fn connect(&self, _: &Endpoint) -> io::Result<Wire> {
-        Ok(Wire::new(&[DEVICE], self.tap.clone()))
+        Ok(Wire::new(&self.devices, self.tap.clone()))
     }
 }
 

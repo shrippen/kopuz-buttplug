@@ -179,20 +179,19 @@ impl<C: Connect> Engine<C> {
         })
     }
 
-    /// Stops one device, if it is connected.
+    /// Stops the devices of one section, if any is connected.
     fn stop_device(&mut self, key: &str) {
         let Some(session) = self.session.as_mut() else {
             return;
         };
-        let Some(index) = session.state.index_of(key) else {
-            return;
-        };
-        if let Err(why) = session.stop_device(index) {
+        let indices = session.state.indices_of(key);
+        if let Err(why) = session.stop_devices(&indices) {
             self.fail(&why);
         }
     }
 
-    /// Drives one device at the master times its own device cap for a moment.
+    /// Drives the devices of one section at the master times their own cap for
+    /// a moment.
     fn test(&mut self, key: &str) -> Result<(), SourceError> {
         let Some(value) = strength_of(&self.prefs, key) else {
             return Err(SourceError::InvalidInput(
@@ -206,13 +205,14 @@ impl<C: Connect> Engine<C> {
         let Some(session) = self.session.as_mut() else {
             return Err(Self::unreachable());
         };
-        let Some(index) = session.state.index_of(key) else {
+        let indices = session.state.indices_of(key);
+        if indices.is_empty() {
             return Err(SourceError::InvalidInput(
                 "that device is not connected".into(),
             ));
-        };
+        }
         session
-            .test(index, value, TEST_HOLD)
+            .test(&indices, value, TEST_HOLD)
             .map_err(|error| match error {
                 TestError::Undrivable => SourceError::Backend(UNDRIVABLE.into()),
                 TestError::Send(why) => {
@@ -264,6 +264,9 @@ impl<C: Connect> Drop for Engine<C> {
         self.stop();
     }
 }
+
+#[cfg(test)]
+mod safety;
 
 #[cfg(test)]
 mod tests {
@@ -460,14 +463,14 @@ mod tests {
             keys,
             [
                 prefs::NOW,
-                prefs::ON,
-                prefs::STRENGTH,
+                prefs::ENABLED,
+                prefs::LIMIT,
                 prefs::FOLLOWS,
                 prefs::TEST
             ]
         );
-        assert_eq!(control(vibrator, prefs::ON).value, 1.0);
-        assert_eq!(control(vibrator, prefs::STRENGTH).value, 100.0);
+        assert_eq!(control(vibrator, prefs::ENABLED).value, 1.0);
+        assert_eq!(control(vibrator, prefs::LIMIT).value, 100.0);
         assert_eq!(control(vibrator, prefs::FOLLOWS).text, "");
 
         let stroker = &sections[2];
@@ -477,8 +480,8 @@ mod tests {
             keys,
             [
                 prefs::NOW,
-                prefs::ON,
-                prefs::STRENGTH,
+                prefs::ENABLED,
+                prefs::LIMIT,
                 prefs::FOLLOWS,
                 prefs::TEST
             ]
@@ -517,7 +520,7 @@ mod tests {
     fn a_device_strength_applies_on_top_of_the_master() {
         let (port, rx) = serve();
         let mut engine = engine_for(port, "level", 100.0);
-        engine.act(VIBRATOR, prefs::STRENGTH, 40.0, "").unwrap();
+        engine.act(VIBRATOR, prefs::LIMIT, 40.0, "").unwrap();
 
         let scalar = first_scalar(&mut engine, &rx);
         assert!(scalar > 0.0 && scalar <= 0.4, "{scalar}");
@@ -529,12 +532,12 @@ mod tests {
         let mut engine = engine_for(port, "level", 100.0);
 
         // As the host replays them: no connection, no devices yet.
-        engine.act(VIBRATOR, prefs::STRENGTH, 20.0, "").unwrap();
+        engine.act(VIBRATOR, prefs::LIMIT, 20.0, "").unwrap();
         engine.act(VIBRATOR, prefs::FOLLOWS, 0.0, "low").unwrap();
         assert!(heard(&rx).is_empty());
 
         let sections = panel_with(&mut engine, 1);
-        assert_eq!(control(&sections[1], prefs::STRENGTH).value, 20.0);
+        assert_eq!(control(&sections[1], prefs::LIMIT).value, 20.0);
         assert_eq!(control(&sections[1], prefs::FOLLOWS).text, "low");
         let scalar = first_scalar(&mut engine, &rx);
         assert!(scalar > 0.0 && scalar <= 0.2, "{scalar}");
@@ -560,13 +563,13 @@ mod tests {
         panel_with(&mut engine, 2);
         heard(&rx);
 
-        engine.act(VIBRATOR, prefs::ON, 0.0, "").unwrap();
+        engine.act(VIBRATOR, prefs::ENABLED, 0.0, "").unwrap();
         let sent = heard(&rx);
         assert_eq!(kinds(&sent), ["StopDeviceCmd"]);
         assert_eq!(sent[0].1["DeviceIndex"], 0);
 
         assert!(!drives(&mut engine, &rx));
-        engine.act(VIBRATOR, prefs::ON, 1.0, "").unwrap();
+        engine.act(VIBRATOR, prefs::ENABLED, 1.0, "").unwrap();
         assert!(drives(&mut engine, &rx));
     }
 
@@ -591,7 +594,7 @@ mod tests {
         panel_with(&mut engine, 2);
         heard(&rx);
 
-        engine.act(VIBRATOR, prefs::STRENGTH, 50.0, "").unwrap();
+        engine.act(VIBRATOR, prefs::LIMIT, 50.0, "").unwrap();
         engine.act(VIBRATOR, prefs::TEST, 0.0, "").unwrap();
         let sent = heard(&rx);
         assert_eq!(kinds(&sent), ["ScalarCmd", "StopDeviceCmd"]);
@@ -633,13 +636,13 @@ mod tests {
     fn the_test_button_refuses_a_device_that_is_off() {
         let port = dead_port();
         let mut engine = engine_for(port, "level", 50.0);
-        engine.act(VIBRATOR, prefs::ON, 0.0, "").unwrap();
+        engine.act(VIBRATOR, prefs::ENABLED, 0.0, "").unwrap();
         assert!(matches!(
             engine.act(VIBRATOR, prefs::TEST, 0.0, ""),
             Err(SourceError::InvalidInput(_))
         ));
 
-        engine.act(VIBRATOR, prefs::ON, 1.0, "").unwrap();
+        engine.act(VIBRATOR, prefs::ENABLED, 1.0, "").unwrap();
         engine.act("", prefs::ACTIVE, 0.0, "").unwrap();
         assert!(matches!(
             engine.act(VIBRATOR, prefs::TEST, 0.0, ""),
@@ -651,7 +654,13 @@ mod tests {
     fn a_failed_send_by_the_test_button_drops_the_connection() {
         let tap = Tap::default();
         let endpoint = Endpoint::parse("ws://127.0.0.1:1").unwrap();
-        let mut engine = Engine::new(Scripted { tap: tap.clone() }, endpoint);
+        let mut engine = Engine::new(
+            Scripted {
+                tap: tap.clone(),
+                devices: vec![DEVICE],
+            },
+            endpoint,
+        );
         let mut sections = engine.panel();
         for _ in 0..100 {
             if sections.len() == 2 {
@@ -696,7 +705,7 @@ mod tests {
             ("", prefs::STRENGTH, 150.0, ""),
             ("", prefs::FOLLOW, 0.0, "bogus"),
             ("", "bogus", 0.0, ""),
-            (VIBRATOR, prefs::STRENGTH, -5.0, ""),
+            (VIBRATOR, prefs::LIMIT, -5.0, ""),
             (VIBRATOR, prefs::FOLLOWS, 0.0, "bogus"),
             (VIBRATOR, "bogus", 0.0, ""),
         ] {
@@ -743,14 +752,14 @@ mod tests {
     fn a_stroker_is_skipped_when_off_and_stopped_by_the_buttons() {
         let (mut engine, rx) = stroker_engine("beat", 100.0);
 
-        engine.act(STROKER_NAME, prefs::ON, 0.0, "").unwrap();
+        engine.act(STROKER_NAME, prefs::ENABLED, 0.0, "").unwrap();
         let sent = heard(&rx);
         assert_eq!(kinds(&sent), ["StopDeviceCmd"]);
         assert_eq!(sent[0].1["DeviceIndex"], 1);
         engine.audio(&beat());
         assert!(heard(&rx).is_empty());
 
-        engine.act(STROKER_NAME, prefs::ON, 1.0, "").unwrap();
+        engine.act(STROKER_NAME, prefs::ENABLED, 1.0, "").unwrap();
         engine.audio(&beat());
         assert_eq!(kinds(&heard(&rx)), ["LinearCmd"]);
 
@@ -766,10 +775,10 @@ mod tests {
 
         for percent in [60.0, 35.0, 85.0] {
             engine.act("", prefs::STRENGTH, percent, "").unwrap();
-            engine.act(VIBRATOR, prefs::STRENGTH, percent, "").unwrap();
+            engine.act(VIBRATOR, prefs::LIMIT, percent, "").unwrap();
             let sections = engine.panel();
             assert_eq!(control(&sections[0], prefs::STRENGTH).value, percent);
-            assert_eq!(control(&sections[1], prefs::STRENGTH).value, percent);
+            assert_eq!(control(&sections[1], prefs::LIMIT).value, percent);
         }
     }
 }

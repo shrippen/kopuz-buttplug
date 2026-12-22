@@ -16,11 +16,18 @@ pub const FOLLOW: &str = "follow";
 pub const SCAN: &str = "scan";
 pub const STATUS: &str = "status";
 
-/// Control keys of a device's section; it shares `STRENGTH` and `STATUS`.
+/// Control keys of a device's section; it shares `STATUS`.
 pub const NOW: &str = "now";
-pub const ON: &str = "on";
+pub const ENABLED: &str = "enabled";
+pub const LIMIT: &str = "limit";
 pub const FOLLOWS: &str = "follows";
 pub const TEST: &str = "test";
+
+/// What `ENABLED` and `LIMIT` were called up to 0.1.1, when two devices of one
+/// name had a section each (`Toy#0`, `Toy#1`). kopuz still replays them.
+const OLD_ON: &str = "on";
+const OLD_LIMIT: &str = STRENGTH;
+const OLD_INDEX_MARK: char = '#';
 
 pub const DEFAULT_MASTER: f32 = 0.5;
 /// Sliders are in percent.
@@ -58,12 +65,29 @@ impl Default for DevicePrefs {
     }
 }
 
+/// What was set in one section; `None` was never set.
+#[derive(Debug, Clone, Copy, Default)]
+struct Stored {
+    on: Option<bool>,
+    device_cap: Option<f32>,
+    /// `Some(None)` is a picked "Default".
+    follow: Option<Option<Follow>>,
+    old_on: Option<bool>,
+    old_cap: Option<f32>,
+}
+
+/// The name in an old section key: `Toy` for `Toy#1`.
+fn old_name(section: &str) -> Option<&str> {
+    let (name, index) = section.rsplit_once(OLD_INDEX_MARK)?;
+    index.parse::<u32>().is_ok().then_some(name)
+}
+
 #[derive(Debug, Clone)]
 pub struct Prefs {
     pub active: bool,
     pub master: f32,
     pub follow: Follow,
-    devices: BTreeMap<String, DevicePrefs>,
+    devices: BTreeMap<String, Stored>,
 }
 
 impl Default for Prefs {
@@ -94,9 +118,34 @@ fn follow_of(text: &str) -> Result<Follow, SourceError> {
 }
 
 impl Prefs {
-    /// A device's settings; the defaults for one never set.
+    /// A device's settings; the defaults for one never set. Where only values
+    /// from 0.1.1 or older are there, the most careful of them holds, as nothing
+    /// tells which of two devices of one name an old value was for: off beats
+    /// on, and the lowest limit wins.
     pub fn device(&self, key: &str) -> DevicePrefs {
-        self.devices.get(key).copied().unwrap_or_default()
+        let own = self.devices.get(key).copied().unwrap_or_default();
+        let old = || {
+            self.devices
+                .iter()
+                .filter(|(section, _)| *section == key || old_name(section) == Some(key))
+                .map(|(_, stored)| stored)
+        };
+        let defaults = DevicePrefs::default();
+
+        DevicePrefs {
+            on: own
+                .on
+                .unwrap_or_else(|| old().filter_map(|stored| stored.old_on).all(|on| on)),
+            device_cap: own.device_cap.unwrap_or_else(|| {
+                old()
+                    .filter_map(|stored| stored.old_cap)
+                    .fold(defaults.device_cap, f32::min)
+            }),
+            follow: own
+                .follow
+                .or_else(|| old().find_map(|stored| stored.follow))
+                .unwrap_or(defaults.follow),
+        }
     }
 
     /// What a device follows: its own choice, else the plugin's.
@@ -148,7 +197,10 @@ impl Prefs {
         value: f32,
         text: &str,
     ) -> Result<Action, SourceError> {
-        if !matches!(control, ON | STRENGTH | FOLLOWS | TEST) {
+        if !matches!(
+            control,
+            ENABLED | LIMIT | FOLLOWS | TEST | OLD_ON | OLD_LIMIT
+        ) {
             return Err(invalid("there is no such control"));
         }
         if control == TEST {
@@ -157,18 +209,21 @@ impl Prefs {
 
         let device = self.devices.entry(section.to_string()).or_default();
         match control {
-            ON => {
-                device.on = value >= 0.5;
-                if !device.on {
+            ENABLED => {
+                let on = value >= 0.5;
+                device.on = Some(on);
+                if !on {
                     return Ok(Action::StopDevice(section.to_string()));
                 }
             }
-            STRENGTH => device.device_cap = fraction(value)?,
+            LIMIT => device.device_cap = Some(fraction(value)?),
+            OLD_ON => device.old_on = Some(value >= 0.5),
+            OLD_LIMIT => device.old_cap = Some(fraction(value)?),
             _ => {
-                device.follow = match text {
+                device.follow = Some(match text {
                     LIKE_REST => None,
                     _ => Some(follow_of(text)?),
-                }
+                })
             }
         }
         Ok(Action::Nothing)
@@ -191,7 +246,7 @@ mod tests {
     #[test]
     fn a_device_setting_is_kept_before_the_device_exists() {
         let mut prefs = Prefs::default();
-        prefs.act("Toy", STRENGTH, 40.0, "").unwrap();
+        prefs.act("Toy", LIMIT, 40.0, "").unwrap();
         prefs.act("Toy", FOLLOWS, 0.0, "beat").unwrap();
         assert_eq!(prefs.device("Toy").device_cap, 0.4);
         assert_eq!(prefs.follows("Toy"), Follow::Beat);
@@ -206,15 +261,64 @@ mod tests {
         let mut prefs = Prefs::default();
         assert_eq!(prefs.act("", ACTIVE, 0.0, "").unwrap(), Action::StopAll);
         assert_eq!(
-            prefs.act("Toy", ON, 0.0, "").unwrap(),
+            prefs.act("Toy", ENABLED, 0.0, "").unwrap(),
             Action::StopDevice("Toy".into())
         );
-        assert_eq!(prefs.act("Toy", ON, 1.0, "").unwrap(), Action::Nothing);
+        assert_eq!(prefs.act("Toy", ENABLED, 1.0, "").unwrap(), Action::Nothing);
         assert_eq!(prefs.act("", SCAN, 0.0, "").unwrap(), Action::Scan);
         assert_eq!(
             prefs.act("Toy", TEST, 0.0, "").unwrap(),
             Action::Test("Toy".into())
         );
+    }
+
+    #[test]
+    fn old_values_carry_over_and_the_most_careful_wins() {
+        let mut prefs = Prefs::default();
+        prefs.act("Toy", OLD_LIMIT, 60.0, "").unwrap();
+        prefs.act("Toy#0", OLD_LIMIT, 20.0, "").unwrap();
+        prefs.act("Toy#1", OLD_LIMIT, 80.0, "").unwrap();
+        prefs.act("Toy", OLD_ON, 1.0, "").unwrap();
+        prefs.act("Toy#1", OLD_ON, 0.0, "").unwrap();
+        prefs.act("Toy#1", FOLLOWS, 0.0, "beat").unwrap();
+        prefs.act("Toys#1", OLD_LIMIT, 5.0, "").unwrap();
+        prefs.act("Toy#x", OLD_LIMIT, 5.0, "").unwrap();
+
+        let toy = prefs.device("Toy");
+        assert_eq!(toy.device_cap, 0.2);
+        assert!(!toy.on);
+        assert_eq!(toy.follow, Some(Follow::Beat));
+    }
+
+    #[test]
+    fn a_new_value_replaces_the_old_ones_whatever_the_replay_order() {
+        let new = [(LIMIT, 70.0, ""), (ENABLED, 1.0, ""), (FOLLOWS, 0.0, "")];
+        let old = [(OLD_LIMIT, 20.0, ""), (OLD_ON, 0.0, "")];
+        for new_first in [true, false] {
+            let mut prefs = Prefs::default();
+            let mut acts: Vec<_> = new.map(|act| ("Toy", act)).to_vec();
+            acts.extend(old.map(|act| ("Toy#0", act)));
+            acts.push(("Toy#0", (FOLLOWS, 0.0, "beat")));
+            if !new_first {
+                acts.reverse();
+            }
+            for (section, (control, value, text)) in acts {
+                prefs.act(section, control, value, text).unwrap();
+            }
+
+            let toy = prefs.device("Toy");
+            assert_eq!(toy.device_cap, 0.7);
+            assert!(toy.on);
+            assert_eq!(toy.follow, None);
+        }
+    }
+
+    #[test]
+    fn a_name_that_looks_like_an_old_key_keeps_its_own_settings() {
+        let mut prefs = Prefs::default();
+        prefs.act("Toy#2", LIMIT, 30.0, "").unwrap();
+        assert_eq!(prefs.device("Toy#2").device_cap, 0.3);
+        assert_eq!(prefs.device("Toy").device_cap, 1.0);
     }
 
     #[test]
@@ -228,7 +332,8 @@ mod tests {
             ("", FOLLOW, 0.0, LIKE_REST),
             ("", "nope", 0.0, ""),
             ("", NOW, 0.0, ""),
-            ("Toy", STRENGTH, 120.0, ""),
+            ("Toy", LIMIT, 120.0, ""),
+            ("Toy", OLD_LIMIT, 120.0, ""),
             ("Toy", FOLLOWS, 0.0, "bogus"),
             ("Toy", "nope", 0.0, ""),
             ("Toy", STATUS, 0.0, ""),
