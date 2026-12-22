@@ -20,6 +20,7 @@ pub const STATUS: &str = "status";
 pub const NOW: &str = "now";
 pub const ENABLED: &str = "enabled";
 pub const LIMIT: &str = "limit";
+pub const MINIMUM: &str = "minimum";
 pub const FOLLOWS: &str = "follows";
 pub const TEST: &str = "test";
 
@@ -51,6 +52,8 @@ pub struct DevicePrefs {
     pub on: bool,
     /// A cap from 0 to 1, on top of the master.
     pub device_cap: f32,
+    /// The least its motors run at while there is music, from 0 to 1.
+    pub floor: f32,
     /// `None` follows the plugin's choice.
     pub follow: Option<Follow>,
 }
@@ -60,6 +63,7 @@ impl Default for DevicePrefs {
         DevicePrefs {
             on: true,
             device_cap: 1.0,
+            floor: 0.0,
             follow: None,
         }
     }
@@ -70,6 +74,7 @@ impl Default for DevicePrefs {
 struct Stored {
     on: Option<bool>,
     device_cap: Option<f32>,
+    floor: Option<f32>,
     /// `Some(None)` is a picked "Default".
     follow: Option<Option<Follow>>,
     old_on: Option<bool>,
@@ -141,6 +146,7 @@ impl Prefs {
                     .filter_map(|stored| stored.old_cap)
                     .fold(defaults.device_cap, f32::min)
             }),
+            floor: own.floor.unwrap_or(defaults.floor),
             follow: own
                 .follow
                 .or_else(|| old().find_map(|stored| stored.follow))
@@ -199,7 +205,7 @@ impl Prefs {
     ) -> Result<Action, SourceError> {
         if !matches!(
             control,
-            ENABLED | LIMIT | FOLLOWS | TEST | OLD_ON | OLD_LIMIT
+            ENABLED | LIMIT | MINIMUM | FOLLOWS | TEST | OLD_ON | OLD_LIMIT
         ) {
             return Err(invalid("there is no such control"));
         }
@@ -217,6 +223,7 @@ impl Prefs {
                 }
             }
             LIMIT => device.device_cap = Some(fraction(value)?),
+            MINIMUM => device.floor = Some(fraction(value)?),
             OLD_ON => device.old_on = Some(value >= 0.5),
             OLD_LIMIT => device.old_cap = Some(fraction(value)?),
             _ => {
@@ -334,6 +341,7 @@ mod tests {
             ("", NOW, 0.0, ""),
             ("Toy", LIMIT, 120.0, ""),
             ("Toy", OLD_LIMIT, 120.0, ""),
+            ("Toy", MINIMUM, 120.0, ""),
             ("Toy", FOLLOWS, 0.0, "bogus"),
             ("Toy", "nope", 0.0, ""),
             ("Toy", STATUS, 0.0, ""),

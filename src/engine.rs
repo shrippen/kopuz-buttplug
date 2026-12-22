@@ -253,8 +253,9 @@ fn drive_for(prefs: &Prefs, levels: &Levels, key: &str) -> Option<Drive> {
         _ => Beat::Off,
     };
     Some(Drive {
-        value: levels.get(follow) * strength,
+        level: levels.get(follow),
         strength,
+        floor: prefs.device(key).floor,
         beat,
     })
 }
@@ -465,6 +466,7 @@ mod tests {
                 prefs::NOW,
                 prefs::ENABLED,
                 prefs::LIMIT,
+                prefs::MINIMUM,
                 prefs::FOLLOWS,
                 prefs::TEST
             ]
@@ -735,7 +737,7 @@ mod tests {
         let levels = Followers::default().feed(&beat());
 
         let drive = drive_for(&prefs, &levels, "Toy").unwrap();
-        assert_eq!(drive.value, 0.25);
+        assert_eq!(drive.level, 1.0);
         assert_eq!(drive.strength, 0.25);
     }
 

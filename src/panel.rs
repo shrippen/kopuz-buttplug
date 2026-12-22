@@ -4,7 +4,7 @@ use kopuz_plugin_sdk::integration::{ChoiceOption, Control, ControlKind, Section,
 
 use crate::follow::Follow;
 use crate::prefs::{
-    ACTIVE, ENABLED, FOLLOW, FOLLOWS, LIKE_REST, LIMIT, NOW, PERCENT, Prefs, SCAN, STATUS,
+    ACTIVE, ENABLED, FOLLOW, FOLLOWS, LIKE_REST, LIMIT, MINIMUM, NOW, PERCENT, Prefs, SCAN, STATUS,
     STRENGTH, TEST,
 };
 use crate::protocol::Device;
@@ -115,27 +115,41 @@ fn plugin_section(connection: Status, prefs: &Prefs) -> Section {
     }
 }
 
-fn device_section(key: &str, title: &str, now: Option<f32>, prefs: &Prefs) -> Section {
+/// The section of `devices`, which share `key`.
+fn device_section(key: &str, devices: &[&Device], state: &DeviceState, prefs: &Prefs) -> Section {
+    let now = devices
+        .iter()
+        .filter(|device| device.supported())
+        .map(|device| state.now(device))
+        .reduce(f32::max);
+    let motors = devices.iter().any(|device| device.has_motors());
+
     let controls = match now {
         None => vec![status("Not supported yet")],
         Some(now) => {
             let device = prefs.device(key);
             let follows = device.follow.map_or(LIKE_REST, Follow::key);
-            vec![
+            let mut controls = vec![
                 Control {
                     value: now,
                     ..control(NOW, "Level", ControlKind::Meter, Quick::Yes)
                 },
                 toggle(ENABLED, "On", device.on, Quick::No),
                 slider(LIMIT, "Strength", device.device_cap, Quick::No),
+            ];
+            if motors {
+                controls.push(slider(MINIMUM, "Minimum", device.floor, Quick::No));
+            }
+            controls.extend([
                 choice(FOLLOWS, "Follow", follows, true, Quick::No),
                 control(TEST, "Test", ControlKind::Button, Quick::No),
-            ]
+            ]);
+            controls
         }
     };
     Section {
         key: key.into(),
-        title: title.into(),
+        title: title_of(devices),
         controls,
     }
 }
@@ -157,12 +171,7 @@ pub fn sections(connection: Status, prefs: &Prefs, state: Option<&DeviceState>) 
     };
 
     for (key, devices) in state.groups() {
-        let now = devices
-            .iter()
-            .filter(|device| device.supported())
-            .map(|device| state.now(device))
-            .reduce(f32::max);
-        sections.push(device_section(key, &title_of(&devices), now, prefs));
+        sections.push(device_section(key, &devices, state, prefs));
     }
     sections
 }

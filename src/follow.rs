@@ -142,9 +142,39 @@ impl Followers {
     }
 }
 
-/// `value` as whole steps of a device with `step_count` steps.
-pub fn quantize(value: f32, step_count: u32) -> u32 {
-    (value.clamp(0.0, 1.0) * step_count as f32).round() as u32
+/// A level under this counts as silence for a device with a floor: a fade never
+/// quite reaches 0, and the floor would hold the device running meanwhile.
+const SILENCE: f32 = 0.02;
+/// Room for f32 noise when a strength is cut to whole steps.
+const STEP_SLACK: f32 = 0.001;
+
+/// The strengths a device moves between, each from 0 to 1.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct Span {
+    /// The least it runs at while there is music; 0 for none.
+    pub floor: f32,
+    /// The most it ever runs at. It wins over a higher floor.
+    pub cap: f32,
+}
+
+impl Span {
+    /// `level` (0 to 1) as whole steps of a device with `step_count` steps:
+    /// 0 stays 0, the rest is spread from the floor to the cap. With a floor
+    /// of 0.2 and a cap of 0.6, a level of 0.5 is 0.4: step 4 of 10. No step
+    /// passes the cap, so a cap below the first step keeps the device still.
+    pub fn step(self, level: f32, step_count: u32) -> u32 {
+        let steps = step_count as f32;
+        let level = level.clamp(0.0, 1.0);
+        let floor = self.floor.clamp(0.0, self.cap);
+        if floor > 0.0 && level < SILENCE {
+            return 0;
+        }
+
+        let lowest = (floor * steps - STEP_SLACK).ceil() as u32;
+        let highest = (self.cap * steps + STEP_SLACK).floor() as u32;
+        let wanted = (floor + level * (self.cap - floor)) * steps;
+        (wanted.round() as u32).max(lowest).min(highest)
+    }
 }
 
 #[cfg(test)]
@@ -242,13 +272,70 @@ mod tests {
         assert!(Follow::ALL.iter().all(|follow| levels.get(*follow) == 0.0));
     }
 
+    fn up_to(cap: f32) -> Span {
+        Span { floor: 0.0, cap }
+    }
+
     #[test]
     fn values_snap_to_a_devices_steps() {
-        assert_eq!(quantize(0.5, 10), 5);
-        assert_eq!(quantize(0.54, 10), 5);
-        assert_eq!(quantize(0.56, 10), 6);
-        assert_eq!(quantize(0.04, 10), 0);
-        assert_eq!(quantize(2.0, 20), 20);
-        assert_eq!(quantize(-1.0, 20), 0);
+        assert_eq!(up_to(1.0).step(0.5, 10), 5);
+        assert_eq!(up_to(1.0).step(0.54, 10), 5);
+        assert_eq!(up_to(1.0).step(0.56, 10), 6);
+        assert_eq!(up_to(1.0).step(0.04, 10), 0);
+        assert_eq!(up_to(1.0).step(2.0, 20), 20);
+        assert_eq!(up_to(1.0).step(-1.0, 20), 0);
+    }
+
+    #[test]
+    fn no_step_passes_the_cap_and_a_whole_one_is_reached() {
+        for percent in 0..=100 {
+            let cap = percent as f32 / 100.0;
+            for steps in [1, 5, 10, 20, 100] {
+                let step = up_to(cap).step(1.0, steps);
+                assert_eq!(step, percent * steps / 100, "{percent} % of {steps}");
+            }
+        }
+    }
+
+    #[test]
+    fn a_floor_lifts_quiet_music_and_leaves_silence_at_0() {
+        let span = Span {
+            floor: 0.2,
+            cap: 0.6,
+        };
+        assert_eq!(span.step(0.0, 100), 0);
+        assert_eq!(span.step(SILENCE / 2.0, 100), 0);
+        assert_eq!(span.step(SILENCE, 100), 21);
+        assert_eq!(span.step(0.5, 100), 40);
+        assert_eq!(span.step(1.0, 100), 60);
+        for part in 2..=100 {
+            let step = span.step(part as f32 / 100.0, 100);
+            assert!((20..=60).contains(&step), "{part}: {step}");
+        }
+    }
+
+    #[test]
+    fn a_floor_is_reached_even_on_a_coarse_device() {
+        let span = Span {
+            floor: 0.05,
+            cap: 1.0,
+        };
+        assert_eq!(span.step(SILENCE, 5), 1);
+        assert_eq!(span.step(0.0, 5), 0);
+    }
+
+    #[test]
+    fn the_cap_wins_over_a_higher_floor() {
+        let span = Span {
+            floor: 0.5,
+            cap: 0.3,
+        };
+        assert_eq!(span.step(0.1, 100), 30);
+        assert_eq!(span.step(1.0, 100), 30);
+        let off = Span {
+            floor: 0.5,
+            cap: 0.0,
+        };
+        assert_eq!(off.step(1.0, 100), 0);
     }
 }

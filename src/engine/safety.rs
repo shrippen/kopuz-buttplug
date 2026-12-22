@@ -4,13 +4,17 @@
 use super::*;
 
 use crate::prefs;
-use crate::testkit::{DEVICE, Heard, Scripted, TWIN, TWIN_INDEX, Tap, VIBRATOR, kinds};
+use crate::testkit::{
+    COARSE, COARSE_NAME, DEVICE, Heard, Scripted, TWIN, TWIN_INDEX, Tap, VIBRATOR, kinds,
+};
 use std::thread::sleep;
 
 /// Longer than the timing gap of the test devices.
 const GAP: Duration = Duration::from_millis(110);
 /// Calls until a level has settled at its loudest.
 const SETTLE: u32 = 6;
+/// Calls until a full level has faded to silence.
+const FADE: u32 = 60;
 
 type TestEngine = Engine<Scripted>;
 
@@ -124,4 +128,31 @@ fn limits_set_in_an_older_version_hold_for_both_equal_devices() {
     let heard = tap.heard();
     assert_eq!(strongest(&heard, 0), Some(0.3));
     assert_eq!(strongest(&heard, TWIN_INDEX), Some(0.3));
+}
+
+#[test]
+fn rounding_to_a_coarse_device_never_passes_the_limit() {
+    let (mut engine, tap) = engine_with(&[COARSE]);
+    // 35 % of five steps is 1.75 steps: one is within the limit, two are not.
+    engine.act(COARSE_NAME, prefs::LIMIT, 35.0, "").unwrap();
+    play(&mut engine);
+    assert_eq!(strongest(&tap.heard(), 3), Some(0.2));
+}
+
+#[test]
+fn a_minimum_never_lifts_a_device_past_its_limit_or_out_of_silence() {
+    let (mut engine, tap) = engine_with(&[DEVICE]);
+    engine.act(VIBRATOR, prefs::MINIMUM, 80.0, "").unwrap();
+    engine.act(VIBRATOR, prefs::LIMIT, 30.0, "").unwrap();
+    play(&mut engine);
+    assert_eq!(strongest(&tap.heard(), 0), Some(0.3));
+
+    // The music fades to silence without a pause.
+    for _ in 0..FADE {
+        engine.audio(&[Sample::default()]);
+    }
+    sleep(GAP);
+    engine.audio(&[Sample::default()]);
+    let heard = tap.heard();
+    assert_eq!(heard.last().unwrap().1["Scalars"][0]["Scalar"], 0.0);
 }

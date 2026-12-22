@@ -2,6 +2,12 @@
 
 ## Unreleased
 
+### New
+
+- Each device with a motor has a minimum, for motors that do not start at
+  low strengths: quiet music runs between it and the strength limit,
+  silence stays off. It is 0 until set.
+
 ### Changed
 
 - Devices with the same name share one section, as nothing reliable tells
@@ -12,6 +18,8 @@
 
 - A device keeps its strength limit and stays off when a second device of
   the same name connects.
+- A device with few steps no longer rounds up past its limit. One whose
+  first step is already stronger than the limit stays still.
 - A stroker switched from the beat to the loudness or the bass moves to the
   new level at once, even when that equals the last stroke's length.
 

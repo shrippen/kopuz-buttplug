@@ -123,7 +123,12 @@ pub struct Device {
 impl Device {
     /// Whether any of its actuators or axes can be driven.
     pub fn supported(&self) -> bool {
-        !self.actuators.is_empty() || !self.axes.is_empty()
+        self.has_motors() || !self.axes.is_empty()
+    }
+
+    /// Whether anything of it runs at a strength, not to a place.
+    pub fn has_motors(&self) -> bool {
+        !self.actuators.is_empty()
     }
 }
 

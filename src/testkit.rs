@@ -28,6 +28,10 @@ pub const STROKER_NAME: &str = "Simulated Stroker";
 pub const TWIN: &str = r#"{"DeviceIndex":7,"DeviceMessageTimingGap":100,"DeviceMessages":{"ScalarCmd":[{"ActuatorType":"Vibrate","FeatureDescriptor":"Motor 1","StepCount":100}],"StopDeviceCmd":{}},"DeviceName":"Simulated 2-Motor Vibrator"}"#;
 pub const TWIN_INDEX: u32 = 7;
 
+/// A vibrator with only five steps.
+pub const COARSE: &str = r#"{"DeviceIndex":3,"DeviceMessageTimingGap":100,"DeviceMessages":{"ScalarCmd":[{"ActuatorType":"Vibrate","FeatureDescriptor":"Motor","StepCount":5}],"StopDeviceCmd":{}},"DeviceName":"Coarse"}"#;
+pub const COARSE_NAME: &str = "Coarse";
+
 /// A device with a vibrator and a position axis.
 pub const HYBRID: &str = r#"{"DeviceIndex":2,"DeviceMessageTimingGap":100,"DeviceMessages":{"LinearCmd":[{"ActuatorType":"Position","FeatureDescriptor":"Axis","StepCount":1000}],"ScalarCmd":[{"ActuatorType":"Vibrate","FeatureDescriptor":"Motor","StepCount":100}],"StopDeviceCmd":{}},"DeviceName":"Hybrid"}"#;
 

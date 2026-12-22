@@ -4,7 +4,7 @@
 use std::collections::BTreeMap;
 use std::time::{Duration, Instant};
 
-use crate::follow::quantize;
+use crate::follow::Span;
 use crate::protocol::{self, Device, Incoming, Scalar, Stroke};
 use crate::ws::{Endpoint, Link, WebSocket};
 
@@ -23,6 +23,8 @@ const PINGS_PER_WINDOW: u32 = 3;
 const STROKE_MIN_MS: u128 = 250;
 const STROKE_MAX_MS: u128 = 1000;
 const STROKE_DEFAULT_MS: u32 = 500;
+/// An axis closer than this to its new position, in steps, stays.
+const HALF_STEP: f32 = 0.5;
 /// Where a stroker's strokes are centred.
 const MIDDLE: f64 = 0.5;
 
@@ -69,11 +71,33 @@ pub enum Beat {
 /// What one device is asked to do on one call.
 #[derive(Debug, Clone, Copy)]
 pub struct Drive {
-    /// What it follows, from 0 to 1, with the strength applied.
-    pub value: f32,
-    /// The strength alone: how long a stroke on the beat is.
+    /// What it follows, from 0 to 1, before any strength.
+    pub level: f32,
+    /// The strongest it may get, from 0 to 1; also how long a stroke on the
+    /// beat is.
     pub strength: f32,
+    /// The least its motors run at while there is music. An axis has no use
+    /// for one: its value is a place.
+    pub floor: f32,
     pub beat: Beat,
+}
+
+impl Drive {
+    /// The strengths a motor runs between.
+    fn motor(&self) -> Span {
+        Span {
+            floor: self.floor,
+            cap: self.strength,
+        }
+    }
+
+    /// The places an axis moves between.
+    fn axis(&self) -> Span {
+        Span {
+            floor: 0.0,
+            cap: self.strength,
+        }
+    }
 }
 
 /// A device's section key in the panel: its name.
@@ -147,12 +171,13 @@ impl DeviceState {
         self.beating.clear();
     }
 
-    /// The scalars to send so `device` sits at `value`; none when no step changed.
-    fn scalars(&mut self, device: &Device, value: f32) -> Vec<Scalar> {
+    /// The scalars to send so `device` sits at `level` within `span`; none when
+    /// no step changed.
+    fn scalars(&mut self, device: &Device, level: f32, span: Span) -> Vec<Scalar> {
         let steps: Vec<u32> = device
             .actuators
             .iter()
-            .map(|actuator| quantize(value, actuator.steps))
+            .map(|actuator| span.step(level, actuator.steps))
             .collect();
         let changed = device
             .actuators
@@ -163,7 +188,7 @@ impl DeviceState {
             return Vec::new();
         }
 
-        // Every actuator goes in the one command, all at the same value.
+        // Every actuator goes in the one command, all at the same level.
         let mut scalars = Vec::new();
         for (actuator, step) in device.actuators.iter().zip(&steps) {
             self.sent.insert((device.index, actuator.index), *step);
@@ -182,22 +207,23 @@ impl DeviceState {
         match drive.beat {
             Beat::Off => {
                 self.beating.remove(&device.index);
-                self.follow_strokes(device, drive.value)
+                self.follow_strokes(device, drive)
             }
             Beat::Wait => Vec::new(),
             Beat::Hit => self.beat_strokes(device, drive.strength, now),
         }
     }
 
-    fn follow_strokes(&mut self, device: &Device, value: f32) -> Vec<Stroke> {
+    fn follow_strokes(&mut self, device: &Device, drive: &Drive) -> Vec<Stroke> {
         let mut strokes = Vec::new();
         for axis in &device.axes {
-            let step = quantize(value, axis.steps);
+            let step = drive.axis().step(drive.level, axis.steps);
+            let position = step as f32 / axis.steps as f32;
             let before = self.axes.get(&(device.index, axis.index)).copied();
-            if quantize(before.unwrap_or(0.0), axis.steps) == step {
+            let apart = (before.unwrap_or(0.0) - position).abs() * axis.steps as f32;
+            if apart < HALF_STEP {
                 continue;
             }
-            let position = step as f32 / axis.steps as f32;
             self.axes.insert((device.index, axis.index), position);
             strokes.push(Stroke {
                 index: axis.index,
@@ -368,7 +394,7 @@ impl<L: Link> Session<L> {
             let Some(drive) = drive_for(key_of(&device)) else {
                 continue;
             };
-            let scalars = self.state.scalars(&device, drive.value);
+            let scalars = self.state.scalars(&device, drive.level, drive.motor());
             let strokes = self.state.strokes(&device, &drive, now);
             if scalars.is_empty() && strokes.is_empty() {
                 continue;
@@ -446,8 +472,12 @@ impl<L: Link> Session<L> {
         if devices.is_empty() {
             return Err(TestError::Undrivable);
         }
+        let span = Span {
+            floor: 0.0,
+            cap: strength,
+        };
         for device in &devices {
-            let scalars = self.state.scalars(device, strength);
+            let scalars = self.state.scalars(device, 1.0, span);
             self.send_scalars(device.index, &scalars)
                 .map_err(TestError::Send)?;
         }
@@ -519,18 +549,20 @@ mod tests {
     /// Longer than any device's timing gap in the test devices.
     const GAP: Duration = Duration::from_millis(100);
 
-    fn level(value: f32) -> Drive {
+    fn level(level: f32) -> Drive {
         Drive {
-            value,
+            level,
             strength: 1.0,
+            floor: 0.0,
             beat: Beat::Off,
         }
     }
 
     fn beat(strength: f32) -> Drive {
         Drive {
-            value: 0.0,
+            level: 0.0,
             strength,
+            floor: 0.0,
             beat: Beat::Hit,
         }
     }
@@ -605,6 +637,21 @@ mod tests {
         assert_eq!(scalars[1]["ActuatorType"], "Oscillate");
         assert_eq!(scalars[0]["Scalar"], 0.5);
         assert_eq!(scalars[1]["Scalar"], 0.5);
+    }
+
+    #[test]
+    fn a_floor_lifts_a_motor_but_not_an_axis() {
+        let (mut session, tap) = wired(&[HYBRID]);
+        let quiet = Drive {
+            floor: 0.3,
+            ..level(0.1)
+        };
+
+        drive(&mut session, quiet);
+        let heard = tap.heard();
+        assert_eq!(kinds(&heard), ["ScalarCmd", "LinearCmd"]);
+        assert_eq!(heard[0].1["Scalars"][0]["Scalar"], 0.37);
+        assert_eq!(position(&heard[1].1), 0.1);
     }
 
     #[test]
