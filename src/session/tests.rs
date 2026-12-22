@@ -1,6 +1,6 @@
 use super::*;
 
-use crate::testkit::{DEVICE, HYBRID, Heard, STROKER, Tap, kinds, wired};
+use crate::testkit::{DEVICE, HYBRID, Heard, ROTATOR, STROKER, Tap, kinds, wired};
 use serde_json::Value;
 
 /// Longer than any device's timing gap in the test devices.
@@ -48,6 +48,7 @@ fn device(index: u32, name: &str) -> Device {
         index,
         name: name.into(),
         actuators: Vec::new(),
+        rotators: Vec::new(),
         axes: Vec::new(),
         timing_gap_ms: 100,
     }
@@ -109,6 +110,29 @@ fn a_floor_lifts_a_motor_but_not_an_axis() {
     assert_eq!(kinds(&heard), ["ScalarCmd", "LinearCmd"]);
     assert_eq!(heard[0].1["Scalars"][0]["Scalar"], 0.37);
     assert_eq!(position(&heard[1].1), 0.1);
+}
+
+#[test]
+fn a_rotator_turns_all_its_motors_when_a_step_changed() {
+    let (mut session, tap) = wired(&[ROTATOR]);
+
+    drive(&mut session, level(0.52));
+    let (_, body) = only(&tap, "RotateCmd");
+    assert_eq!(body["DeviceIndex"], 4);
+    assert_eq!(
+        body["Rotations"],
+        serde_json::json!([
+            {"Index": 0, "Speed": 0.52, "Clockwise": true},
+            {"Index": 1, "Speed": 0.5, "Clockwise": true},
+        ])
+    );
+    let rotator = &session.state.devices[&4];
+    assert_eq!(session.state.now(rotator), 0.52);
+
+    // The same steps send nothing.
+    std::thread::sleep(GAP);
+    drive(&mut session, level(0.52));
+    assert!(tap.heard().is_empty());
 }
 
 #[test]

@@ -5,7 +5,8 @@ use super::*;
 
 use crate::prefs;
 use crate::testkit::{
-    COARSE, COARSE_NAME, DEVICE, Heard, Scripted, TWIN, TWIN_INDEX, Tap, VIBRATOR, kinds,
+    COARSE, COARSE_NAME, DEVICE, Heard, ROTATOR, ROTATOR_NAME, Scripted, TWIN, TWIN_INDEX, Tap,
+    VIBRATOR, kinds,
 };
 use std::thread::sleep;
 
@@ -139,6 +140,34 @@ fn rounding_to_a_coarse_device_never_passes_the_limit() {
     engine.act(COARSE_NAME, prefs::LIMIT, 35.0, "").unwrap();
     play(&mut engine);
     assert_eq!(strongest(&tap.heard(), 3), Some(0.2));
+}
+
+#[test]
+fn a_rotating_device_keeps_its_limit_and_stops_like_the_others() {
+    let (mut engine, tap) = engine_with(&[ROTATOR]);
+    engine.act(ROTATOR_NAME, prefs::LIMIT, 35.0, "").unwrap();
+    engine.act(ROTATOR_NAME, prefs::MINIMUM, 50.0, "").unwrap();
+    play(&mut engine);
+    let heard = tap.heard();
+    let (kind, last) = heard.last().unwrap();
+    assert_eq!(kind, "RotateCmd");
+    assert_eq!(last["Rotations"][0]["Speed"], 0.35);
+    assert_eq!(
+        last["Rotations"][1]["Speed"], 0.3,
+        "ten steps, 3.5 cut to 3"
+    );
+
+    engine.act(ROTATOR_NAME, prefs::TEST, 0.0, "").unwrap();
+    let heard = tap.heard();
+    assert_eq!(kinds(&heard).last(), Some(&"StopDeviceCmd"));
+
+    // The test stopped it, so the music starts it anew; then a pause.
+    sleep(GAP);
+    play(&mut engine);
+    assert_eq!(kinds(&tap.heard()), ["RotateCmd"]);
+    engine.halt();
+    engine.audio(&loud());
+    assert_eq!(kinds(&tap.heard()), ["StopAllDevices"]);
 }
 
 #[test]

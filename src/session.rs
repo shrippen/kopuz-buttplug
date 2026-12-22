@@ -5,7 +5,7 @@ use std::collections::BTreeMap;
 use std::time::{Duration, Instant};
 
 use crate::follow::Span;
-use crate::protocol::{self, Device, Incoming, Scalar, Stroke};
+use crate::protocol::{self, Actuator, Device, Incoming, Scalar, Stroke, Turn};
 use crate::ws::{Endpoint, Link, WebSocket};
 
 /// How long each wait for the server's `ServerInfo` is, and how many.
@@ -37,12 +37,17 @@ const MAX_ORDERS: usize = 64;
 /// The key of a device that names itself nothing.
 const DEFAULT_NAME: &str = "Device";
 
+/// A step per (device, motor).
+type Steps = BTreeMap<(u32, u32), u32>;
+
 /// What a panel can show: Intiface's devices and what was last sent to them.
 #[derive(Debug, Default, Clone)]
 pub struct DeviceState {
     pub devices: BTreeMap<u32, Device>,
     /// The step last sent per (device, actuator); absent means 0.
-    sent: BTreeMap<(u32, u32), u32>,
+    sent: Steps,
+    /// The same for the motors a `RotateCmd` drives, which count on their own.
+    turned: Steps,
     /// When a device was last sent a command, for its timing gap.
     sent_at: BTreeMap<u32, Instant>,
     /// The position last sent per (device, axis); absent means 0.
@@ -114,11 +119,55 @@ fn key_of(device: &Device) -> &str {
     }
 }
 
-impl DeviceState {
-    fn sent_step(&self, device: u32, actuator: u32) -> u32 {
-        self.sent.get(&(device, actuator)).copied().unwrap_or(0)
+fn step_in(held: &Steps, device: u32, motor: u32) -> u32 {
+    held.get(&(device, motor)).copied().unwrap_or(0)
+}
+
+/// Sets the `motors` of `device` to `level` within `span` in `held`; each with
+/// its new value from 0 to 1, or none when no step changed. They all go in one
+/// command.
+fn change<'a>(
+    held: &mut Steps,
+    device: &Device,
+    motors: &'a [Actuator],
+    level: f32,
+    span: Span,
+) -> Vec<(&'a Actuator, f64)> {
+    let steps: Vec<(&Actuator, u32)> = motors
+        .iter()
+        .map(|motor| (motor, span.step(level, motor.steps)))
+        .collect();
+    let same = |(motor, step): &(&Actuator, u32)| step_in(held, device.index, motor.index) == *step;
+    if steps.iter().all(same) {
+        return Vec::new();
     }
 
+    held.extend(
+        steps
+            .iter()
+            .map(|(motor, step)| ((device.index, motor.index), *step)),
+    );
+    steps
+        .into_iter()
+        .map(|(motor, step)| (motor, step as f64 / motor.steps as f64))
+        .collect()
+}
+
+/// What goes out to one device on one call.
+#[derive(Default)]
+struct Orders {
+    scalars: Vec<Scalar>,
+    turns: Vec<Turn>,
+    strokes: Vec<Stroke>,
+}
+
+impl Orders {
+    fn is_empty(&self) -> bool {
+        self.scalars.is_empty() && self.turns.is_empty() && self.strokes.is_empty()
+    }
+}
+
+impl DeviceState {
     /// The devices by section key, in the order Intiface lists them. Devices of
     /// one name share a section: Intiface promises no lasting mark to tell them
     /// apart by, so a limit set for one must hold for both.
@@ -143,13 +192,21 @@ impl DeviceState {
             .collect()
     }
 
-    /// The last value sent to a device, from 0 to 1: its strongest actuator,
+    /// The last value sent to a device, from 0 to 1: its strongest motor,
     /// or for an axis its position (following a level) or stroke length (on
     /// the beat).
     pub fn now(&self, device: &Device) -> f32 {
-        let scalars = device.actuators.iter().map(|actuator| {
-            self.sent_step(device.index, actuator.index) as f32 / actuator.steps as f32
-        });
+        let share = |held: &Steps, motor: &Actuator| {
+            step_in(held, device.index, motor.index) as f32 / motor.steps as f32
+        };
+        let scalars = device
+            .actuators
+            .iter()
+            .map(|motor| share(&self.sent, motor));
+        let turns = device
+            .rotators
+            .iter()
+            .map(|motor| share(&self.turned, motor));
         let swing = self.beating.get(&device.index);
         let axes = device.axes.iter().map(|axis| match swing {
             Some(swing) => swing.length,
@@ -159,12 +216,13 @@ impl DeviceState {
                 .copied()
                 .unwrap_or(0.0),
         });
-        scalars.chain(axes).fold(0.0, f32::max)
+        scalars.chain(turns).chain(axes).fold(0.0, f32::max)
     }
 
     /// Forgets what was sent to a device, as when it stopped or went away.
     fn forget(&mut self, index: u32) {
         self.sent.retain(|(device, _), _| *device != index);
+        self.turned.retain(|(device, _), _| *device != index);
         self.axes.retain(|(device, _), _| *device != index);
         self.sent_at.remove(&index);
         self.beating.remove(&index);
@@ -172,6 +230,7 @@ impl DeviceState {
 
     fn forget_all(&mut self) {
         self.sent.clear();
+        self.turned.clear();
         self.axes.clear();
         self.sent_at.clear();
         self.beating.clear();
@@ -180,31 +239,25 @@ impl DeviceState {
     /// The scalars to send so `device` sits at `level` within `span`; none when
     /// no step changed.
     fn scalars(&mut self, device: &Device, level: f32, span: Span) -> Vec<Scalar> {
-        let steps: Vec<u32> = device
-            .actuators
-            .iter()
-            .map(|actuator| span.step(level, actuator.steps))
-            .collect();
-        let changed = device
-            .actuators
-            .iter()
-            .zip(&steps)
-            .any(|(actuator, step)| self.sent_step(device.index, actuator.index) != *step);
-        if !changed {
-            return Vec::new();
-        }
-
-        // Every actuator goes in the one command, all at the same level.
-        let mut scalars = Vec::new();
-        for (actuator, step) in device.actuators.iter().zip(&steps) {
-            self.sent.insert((device.index, actuator.index), *step);
-            scalars.push(Scalar {
+        change(&mut self.sent, device, &device.actuators, level, span)
+            .into_iter()
+            .map(|(actuator, value)| Scalar {
                 index: actuator.index,
                 kind: actuator.kind.clone(),
-                value: *step as f64 / actuator.steps as f64,
-            });
-        }
-        scalars
+                value,
+            })
+            .collect()
+    }
+
+    /// Like `scalars`, for the motors only a `RotateCmd` drives.
+    fn turns(&mut self, device: &Device, level: f32, span: Span) -> Vec<Turn> {
+        change(&mut self.turned, device, &device.rotators, level, span)
+            .into_iter()
+            .map(|(rotator, speed)| Turn {
+                index: rotator.index,
+                speed,
+            })
+            .collect()
     }
 
     /// The strokes to send for `drive`: a level moves the axes to it over the
@@ -419,7 +472,8 @@ impl<L: Link> Session<L> {
 
     /// Reads the server, keeps it pinged and sends each device what
     /// `drive_for` gives for its key (`None` leaves it alone), within its
-    /// timing gap: a scalar command when a step changed, strokes for its axes.
+    /// timing gap: a command for its motors when a step changed, strokes for
+    /// its axes.
     pub fn drive(
         &mut self,
         mut drive_for: impl FnMut(&str) -> Option<Drive>,
@@ -438,35 +492,38 @@ impl<L: Link> Session<L> {
             let Some(drive) = drive_for(key_of(&device)) else {
                 continue;
             };
-            let scalars = self.state.scalars(&device, drive.level, drive.motor());
-            let strokes = self.state.strokes(&device, &drive, now);
-            if scalars.is_empty() && strokes.is_empty() {
+            let orders = Orders {
+                scalars: self.state.scalars(&device, drive.level, drive.motor()),
+                turns: self.state.turns(&device, drive.level, drive.motor()),
+                strokes: self.state.strokes(&device, &drive, now),
+            };
+            if orders.is_empty() {
                 continue;
             }
             self.state.sent_at.insert(device.index, now);
-            commands.push((device.index, scalars, strokes));
+            commands.push((device.index, orders));
         }
-        for (device, scalars, strokes) in commands {
-            self.send_scalars(device, &scalars)?;
-            self.send_strokes(device, &strokes)?;
+        for (device, orders) in commands {
+            self.send_orders(device, &orders)?;
         }
         Ok(())
     }
 
-    fn send_scalars(&mut self, device: u32, scalars: &[Scalar]) -> Result<(), String> {
-        if scalars.is_empty() {
-            return Ok(());
+    /// One message per kind of command that has something to say.
+    fn send_orders(&mut self, device: u32, orders: &Orders) -> Result<(), String> {
+        if !orders.scalars.is_empty() {
+            let id = self.take_order(device);
+            self.send(&protocol::scalar_cmd(id, device, &orders.scalars))?;
         }
-        let command = protocol::scalar_cmd(self.take_order(device), device, scalars);
-        self.send(&command)
-    }
-
-    fn send_strokes(&mut self, device: u32, strokes: &[Stroke]) -> Result<(), String> {
-        if strokes.is_empty() {
-            return Ok(());
+        if !orders.turns.is_empty() {
+            let id = self.take_order(device);
+            self.send(&protocol::rotate_cmd(id, device, &orders.turns))?;
         }
-        let command = protocol::linear_cmd(self.take_order(device), device, strokes);
-        self.send(&command)
+        if !orders.strokes.is_empty() {
+            let id = self.take_order(device);
+            self.send(&protocol::linear_cmd(id, device, &orders.strokes))?;
+        }
+        Ok(())
     }
 
     pub fn scan(&mut self) -> Result<(), String> {
@@ -521,8 +578,12 @@ impl<L: Link> Session<L> {
             cap: strength,
         };
         for device in &devices {
-            let scalars = self.state.scalars(device, 1.0, span);
-            self.send_scalars(device.index, &scalars)
+            let orders = Orders {
+                scalars: self.state.scalars(device, 1.0, span),
+                turns: self.state.turns(device, 1.0, span),
+                ..Orders::default()
+            };
+            self.send_orders(device.index, &orders)
                 .map_err(TestError::Send)?;
         }
 
@@ -531,8 +592,11 @@ impl<L: Link> Session<L> {
         let (top, bottom) = stroke_ends(strength);
         for position in [top, bottom] {
             for device in &devices {
-                let strokes = axis_strokes(device, position, duration_ms);
-                self.send_strokes(device.index, &strokes)
+                let orders = Orders {
+                    strokes: axis_strokes(device, position, duration_ms),
+                    ..Orders::default()
+                };
+                self.send_orders(device.index, &orders)
                     .map_err(TestError::Send)?;
             }
             std::thread::sleep(half);

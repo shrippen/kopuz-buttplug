@@ -7,6 +7,8 @@
 - Each device with a motor has a minimum, for motors that do not start at
   low strengths: quiet music runs between it and the strength limit,
   silence stays off. It is 0 until set.
+- Devices that only take rotation commands (RotateCmd) are driven, always
+  clockwise. Before, they were listed as not supported yet.
 - Each device has a delay of up to 500 ms, for sound that comes later than
   the movement, as over Bluetooth headphones. It is 0 until set.
 

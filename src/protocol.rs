@@ -8,6 +8,8 @@ const CLIENT_NAME: &str = "kopuz";
 /// The actuator types a plain 0 to 1 scalar drives; a stroker's `Position`
 /// is a place, not a strength, and goes through `LinearCmd` instead.
 const DRIVEN: [&str; 5] = ["Vibrate", "Oscillate", "Rotate", "Constrict", "Inflate"];
+/// A motor that turns; it may be listed under `ScalarCmd`, `RotateCmd` or both.
+const ROTATE: &str = "Rotate";
 /// Pause between commands to a device when it names none.
 const DEFAULT_GAP_MS: u32 = 100;
 
@@ -93,10 +95,31 @@ pub fn linear_cmd(id: u32, device: u32, strokes: &[Stroke]) -> String {
     packet(json!({ "LinearCmd": { "Id": id, "DeviceIndex": device, "Vectors": vectors } }))
 }
 
-/// An actuator of a device that a scalar drives.
+/// One rotating motor's new speed, 0 to 1. It always turns clockwise: the
+/// music gives a strength, not a direction.
+pub struct Turn {
+    pub index: u32,
+    pub speed: f64,
+}
+
+pub fn rotate_cmd(id: u32, device: u32, turns: &[Turn]) -> String {
+    let rotations: Vec<Value> = turns
+        .iter()
+        .map(|turn| {
+            json!({
+                "Index": turn.index,
+                "Speed": rounded(turn.speed),
+                "Clockwise": true,
+            })
+        })
+        .collect();
+    packet(json!({ "RotateCmd": { "Id": id, "DeviceIndex": device, "Rotations": rotations } }))
+}
+
+/// A motor of a device, driven by `ScalarCmd` or `RotateCmd`.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Actuator {
-    /// Its place in the device's `ScalarCmd` list, which a command names.
+    /// Its place in the device's list for that command, which a command names.
     pub index: u32,
     pub kind: String,
     pub steps: u32,
@@ -114,7 +137,10 @@ pub struct Axis {
 pub struct Device {
     pub index: u32,
     pub name: String,
+    /// The motors a `ScalarCmd` drives.
     pub actuators: Vec<Actuator>,
+    /// The motors only a `RotateCmd` drives.
+    pub rotators: Vec<Actuator>,
     pub axes: Vec<Axis>,
     /// The least time between two commands to it.
     pub timing_gap_ms: u32,
@@ -128,7 +154,7 @@ impl Device {
 
     /// Whether anything of it runs at a strength, not to a place.
     pub fn has_motors(&self) -> bool {
-        !self.actuators.is_empty()
+        !self.actuators.is_empty() || !self.rotators.is_empty()
     }
 }
 
@@ -147,35 +173,48 @@ pub enum Incoming {
     },
 }
 
-fn device(value: &Value) -> Option<Device> {
-    let index = value.get("DeviceIndex")?.as_u64()? as u32;
-    let scalars = value.pointer("/DeviceMessages/ScalarCmd");
-    let actuators = scalars
-        .and_then(Value::as_array)
+/// What a device lists for `command`, each entry with its place in the list.
+fn features<'a>(device: &'a Value, command: &str) -> impl Iterator<Item = (u32, &'a Value)> {
+    device["DeviceMessages"][command]
+        .as_array()
         .into_iter()
         .flatten()
         .enumerate()
-        .filter(|(_, actuator)| {
-            DRIVEN.contains(&actuator["ActuatorType"].as_str().unwrap_or_default())
-        })
-        .map(|(at, actuator)| Actuator {
-            index: at as u32,
+        .map(|(at, feature)| (at as u32, feature))
+}
+
+fn steps_of(feature: &Value) -> u32 {
+    feature["StepCount"].as_u64().unwrap_or(1).max(1) as u32
+}
+
+fn device(value: &Value) -> Option<Device> {
+    let index = value.get("DeviceIndex")?.as_u64()? as u32;
+    let actuators: Vec<Actuator> = features(value, "ScalarCmd")
+        .map(|(index, actuator)| Actuator {
+            index,
             kind: actuator["ActuatorType"]
                 .as_str()
                 .unwrap_or_default()
                 .to_string(),
-            steps: actuator["StepCount"].as_u64().unwrap_or(1).max(1) as u32,
+            steps: steps_of(actuator),
+        })
+        .filter(|actuator| DRIVEN.contains(&actuator.kind.as_str()))
+        .collect();
+    // Intiface lists a motor that turns both ways under both commands; two
+    // commands to one motor would fight.
+    let scalar_turns = actuators.iter().any(|actuator| actuator.kind == ROTATE);
+    let rotators = features(value, "RotateCmd")
+        .filter(|_| !scalar_turns)
+        .map(|(index, rotator)| Actuator {
+            index,
+            kind: ROTATE.to_string(),
+            steps: steps_of(rotator),
         })
         .collect();
-    let axes = value
-        .pointer("/DeviceMessages/LinearCmd")
-        .and_then(Value::as_array)
-        .into_iter()
-        .flatten()
-        .enumerate()
-        .map(|(at, axis)| Axis {
-            index: at as u32,
-            steps: axis["StepCount"].as_u64().unwrap_or(1).max(1) as u32,
+    let axes = features(value, "LinearCmd")
+        .map(|(index, axis)| Axis {
+            index,
+            steps: steps_of(axis),
         })
         .collect();
     let name = value["DeviceName"].as_str().unwrap_or_default().to_string();
@@ -186,6 +225,7 @@ fn device(value: &Value) -> Option<Device> {
         index,
         name,
         actuators,
+        rotators,
         axes,
         timing_gap_ms,
     })
@@ -233,7 +273,7 @@ pub fn parse(text: &str) -> Vec<Incoming> {
 mod tests {
     use super::*;
 
-    use crate::testkit::STROKER;
+    use crate::testkit::{ROTATOR, STROKER};
 
     #[test]
     fn the_handshake_names_the_client_and_version() {
@@ -288,6 +328,7 @@ mod tests {
                 kind: "Vibrate".into(),
                 steps: 10,
             }],
+            rotators: Vec::new(),
             axes: Vec::new(),
             timing_gap_ms: DEFAULT_GAP_MS,
         };
@@ -351,6 +392,52 @@ mod tests {
             }]
         );
         assert!(device.supported());
+    }
+
+    #[test]
+    fn a_device_with_only_rotate_commands_is_supported() {
+        let added = format!(r#"[{{"DeviceAdded":{ROTATOR}}}]"#);
+        let [Incoming::DeviceAdded(device)] = &parse(&added)[..] else {
+            panic!("one added device");
+        };
+        assert!(device.actuators.is_empty());
+        assert_eq!(device.rotators.len(), 2);
+        assert_eq!(device.rotators[1].index, 1);
+        assert_eq!(device.rotators[1].steps, 10);
+        assert!(device.supported() && device.has_motors());
+    }
+
+    #[test]
+    fn a_motor_listed_under_both_commands_is_driven_by_one() {
+        let text = r#"[{"DeviceAdded":{"DeviceIndex":2,"DeviceName":"R","DeviceMessages":{
+            "ScalarCmd":[{"ActuatorType":"Rotate","StepCount":20}],
+            "RotateCmd":[{"ActuatorType":"Rotate","StepCount":20}]}}}]"#;
+        let [Incoming::DeviceAdded(device)] = &parse(text)[..] else {
+            panic!("one added device");
+        };
+        assert_eq!(device.actuators.len(), 1);
+        assert!(device.rotators.is_empty());
+    }
+
+    /// The message as the v3 specification shows it, section RotateCmd.
+    #[test]
+    fn a_rotate_command_names_motor_speed_and_direction() {
+        let turns = [
+            Turn {
+                index: 0,
+                speed: 0.5,
+            },
+            Turn {
+                index: 1,
+                speed: 0.30000000000000004,
+            },
+        ];
+        let sent: Value = serde_json::from_str(&rotate_cmd(1, 0, &turns)).unwrap();
+        let expected = json!([{ "RotateCmd": { "Id": 1, "DeviceIndex": 0, "Rotations": [
+            { "Index": 0, "Speed": 0.5, "Clockwise": true },
+            { "Index": 1, "Speed": 0.3, "Clockwise": true },
+        ]}}]);
+        assert_eq!(sent, expected);
     }
 
     #[test]

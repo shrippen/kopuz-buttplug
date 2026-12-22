@@ -32,6 +32,10 @@ pub const TWIN_INDEX: u32 = 7;
 pub const COARSE: &str = r#"{"DeviceIndex":3,"DeviceMessageTimingGap":100,"DeviceMessages":{"ScalarCmd":[{"ActuatorType":"Vibrate","FeatureDescriptor":"Motor","StepCount":5}],"StopDeviceCmd":{}},"DeviceName":"Coarse"}"#;
 pub const COARSE_NAME: &str = "Coarse";
 
+/// A device whose two motors take only `RotateCmd`.
+pub const ROTATOR: &str = r#"{"DeviceIndex":4,"DeviceMessageTimingGap":100,"DeviceMessages":{"RotateCmd":[{"ActuatorType":"Rotate","FeatureDescriptor":"Motor 1","StepCount":100},{"ActuatorType":"Rotate","FeatureDescriptor":"Motor 2","StepCount":10}],"StopDeviceCmd":{}},"DeviceName":"Rotator"}"#;
+pub const ROTATOR_NAME: &str = "Rotator";
+
 /// A device with a vibrator and a position axis.
 pub const HYBRID: &str = r#"{"DeviceIndex":2,"DeviceMessageTimingGap":100,"DeviceMessages":{"LinearCmd":[{"ActuatorType":"Position","FeatureDescriptor":"Axis","StepCount":1000}],"ScalarCmd":[{"ActuatorType":"Vibrate","FeatureDescriptor":"Motor","StepCount":100}],"StopDeviceCmd":{}},"DeviceName":"Hybrid"}"#;
 
