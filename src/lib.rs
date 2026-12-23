@@ -45,51 +45,52 @@ impl Connect for TcpConnect {
 }
 
 pub struct Buttplug {
-    url: String,
-    /// Nothing when the address is empty or not a `ws://` one.
-    engine: RefCell<Option<Engine<TcpConnect>>>,
+    /// Without an engine, why the address is of no use.
+    engine: Result<RefCell<Engine<TcpConnect>>, String>,
+}
+
+/// Where the address in the settings points, or what is wrong with it.
+fn endpoint_of(url: Option<&str>) -> Result<Endpoint, String> {
+    let Some(url) = url else {
+        return Err("Buttplug.io needs the address from Intiface Central".into());
+    };
+    Endpoint::parse(url).map_err(|why| {
+        format!(
+            "that is not an address Intiface Central uses: {why}, for example ws://127.0.0.1:12345"
+        )
+    })
 }
 
 impl Integration for Buttplug {
     fn open(settings: Settings) -> Self {
-        let url = settings.get("url").unwrap_or_default().to_string();
-        let engine = Endpoint::parse(&url)
-            .ok()
-            .map(|endpoint| Engine::new(TcpConnect, endpoint));
-        Buttplug {
-            url,
-            engine: RefCell::new(engine),
-        }
+        let engine = endpoint_of(settings.get("url"))
+            .map(|endpoint| RefCell::new(Engine::new(TcpConnect, endpoint)));
+        Buttplug { engine }
     }
 
     fn validate(&self) -> Result<(), SourceError> {
-        if self.url.is_empty() {
-            return Err(SourceError::InvalidInput(
-                "Buttplug.io needs the address from Intiface Central".into(),
-            ));
+        match &self.engine {
+            Ok(engine) => engine.borrow().check(),
+            Err(why) => Err(SourceError::InvalidInput(why.clone())),
         }
-        let engine = self.engine.borrow();
-        let Some(engine) = engine.as_ref() else {
-            let why = Endpoint::parse(&self.url).err().unwrap_or_default();
-            return Err(SourceError::InvalidInput(format!(
-                "that is not an address Intiface Central uses: {why}, for example ws://127.0.0.1:12345"
-            )));
-        };
-        engine.check().map_err(|why| {
-            SourceError::Backend(format!(
-                "Intiface Central is not reachable at {}. Start its server and check the \
-                 address ({why}).",
-                self.url
-            ))
-        })
     }
 
     fn on_playback(&self, event: PlaybackEvent) {
-        if !matches!(event, PlaybackEvent::Paused(_) | PlaybackEvent::Stopped) {
+        let Ok(engine) = &self.engine else {
             return;
+        };
+        let mut engine = engine.borrow_mut();
+        match event {
+            PlaybackEvent::Started(_) => engine.next_track(),
+            PlaybackEvent::Resumed(_) => engine.resume(),
+            PlaybackEvent::Paused(_) | PlaybackEvent::Stopped => engine.halt(),
+            PlaybackEvent::Seeked(_) => {}
         }
-        if let Some(engine) = self.engine.borrow_mut().as_mut() {
-            engine.stop();
+    }
+
+    fn on_tick(&self) {
+        if let Ok(engine) = &self.engine {
+            engine.borrow_mut().tick();
         }
     }
 
@@ -102,24 +103,71 @@ impl Integration for Buttplug {
                 beat: frame.beat,
             })
             .collect();
-        if let Some(engine) = self.engine.borrow_mut().as_mut() {
-            engine.audio(&samples);
+        if let Ok(engine) = &self.engine {
+            engine.borrow_mut().audio(&samples);
         }
     }
 
     fn panel(&self) -> Vec<Section> {
-        match self.engine.borrow_mut().as_mut() {
-            Some(engine) => engine.panel(),
-            None => Vec::new(),
+        match &self.engine {
+            Ok(engine) => engine.borrow_mut().panel(),
+            Err(_) => Vec::new(),
         }
     }
 
     fn act(&self, section: &str, control: &str, value: f32, text: &str) -> Result<(), SourceError> {
-        match self.engine.borrow_mut().as_mut() {
-            Some(engine) => engine.act(section, control, value, text),
-            None => Ok(()),
+        match &self.engine {
+            Ok(engine) => engine.borrow_mut().act(section, control, value, text),
+            Err(_) => Ok(()),
         }
     }
 }
 
 kopuz_plugin_sdk::export_integration!(Buttplug);
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    use kopuz_plugin_sdk::integration::Setting;
+
+    /// What the check of the settings says to `url`.
+    fn refusal(url: &str) -> String {
+        let setting = Setting {
+            key: "url".into(),
+            value: url.into(),
+        };
+        let plugin = Buttplug::open(Settings::new(vec![setting]));
+        assert!(plugin.panel().is_empty());
+        match plugin.validate() {
+            Err(SourceError::InvalidInput(why)) => why,
+            other => panic!("{url:?}: {other:?}"),
+        }
+    }
+
+    #[test]
+    fn an_address_of_no_use_is_refused_with_the_reason() {
+        assert_eq!(
+            refusal(""),
+            "Buttplug.io needs the address from Intiface Central"
+        );
+        assert_eq!(
+            refusal("http://box:1"),
+            "that is not an address Intiface Central uses: the address must start with \
+             ws://, for example ws://127.0.0.1:12345"
+        );
+        assert!(refusal("ws://box:nope").contains("`nope` is not a port"));
+    }
+
+    /// The release checks its tag against the manifest only, so the package's
+    /// own number is held to the manifest here.
+    #[test]
+    fn the_package_and_the_manifest_name_one_version() {
+        let manifest = include_str!("../kopuz-plugin.toml");
+        let version = manifest
+            .lines()
+            .find_map(|line| line.strip_prefix("version = "))
+            .expect("a version in the manifest");
+        assert_eq!(version.trim_matches('"'), env!("CARGO_PKG_VERSION"));
+    }
+}

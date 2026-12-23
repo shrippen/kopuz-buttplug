@@ -1,15 +1,27 @@
 //! What the panel shows: the plugin's own section and one per device.
 
+use std::time::Duration;
+
 use kopuz_plugin_sdk::integration::{ChoiceOption, Control, ControlKind, Section, Slider};
 
-use crate::follow::Follow;
+use crate::follow::{Follow, MAX_DELAY};
 use crate::prefs::{
-    ACTIVE, FOLLOW, FOLLOWS, LIKE_REST, NOW, ON, PERCENT, Prefs, SCAN, STATUS, STRENGTH, TEST,
+    ACTIVE, DELAY, ENABLED, FOLLOW, FOLLOWS, LIKE_REST, LIMIT, MINIMUM, NOW, PERCENT, Prefs, SCAN,
+    STATUS, STRENGTH, TEST,
 };
+use crate::protocol::Device;
 use crate::session::DeviceState;
+
+/// What to say wherever Intiface Central does not answer.
+pub const UNREACHABLE: &str =
+    "Not reachable. Start the server in Intiface Central and check the address.";
 
 /// Sliders move in steps of this many percent.
 const SLIDER_STEP: f32 = 5.0;
+
+/// The delay moves in steps of this many milliseconds, the time between two
+/// audio calls; the music gives nothing finer.
+const DELAY_STEP: f32 = 50.0;
 
 /// Percent is reported to this many parts, so f32 noise from the stored
 /// fraction (0.6 * 100 = 60.000004) does not show.
@@ -28,7 +40,7 @@ impl Status {
         match self {
             Status::Connected => "Connected",
             Status::Connecting => "Connecting…",
-            Status::Unreachable => "Not reachable — start its server",
+            Status::Unreachable => UNREACHABLE,
         }
     }
 }
@@ -76,6 +88,18 @@ fn slider(key: &str, label: &str, fraction: f32, quick: Quick) -> Control {
     }
 }
 
+fn delay_slider(delay: Duration) -> Control {
+    let kind = ControlKind::Slider(Slider {
+        min: 0.0,
+        max: MAX_DELAY.as_millis() as f32,
+        step: DELAY_STEP,
+    });
+    Control {
+        value: delay.as_millis() as f32,
+        ..control(DELAY, "Delay (ms)", kind, Quick::No)
+    }
+}
+
 /// A choice of what to follow; `rest` adds "Default" first.
 fn choice(key: &str, label: &str, picked: &str, rest: bool, quick: Quick) -> Control {
     let mut options = Vec::new();
@@ -113,47 +137,63 @@ fn plugin_section(connection: Status, prefs: &Prefs) -> Section {
     }
 }
 
-fn device_section(key: &str, title: &str, now: Option<f32>, prefs: &Prefs) -> Section {
+/// The section of `devices`, which share `key`.
+fn device_section(key: &str, devices: &[&Device], state: &DeviceState, prefs: &Prefs) -> Section {
+    let now = devices
+        .iter()
+        .filter(|device| device.supported())
+        .map(|device| state.now(device))
+        .reduce(f32::max);
+    let motors = devices.iter().any(|device| device.has_motors());
+
     let controls = match now {
         None => vec![status("Not supported yet")],
         Some(now) => {
             let device = prefs.device(key);
             let follows = device.follow.map_or(LIKE_REST, Follow::key);
-            vec![
+            let mut controls = vec![
                 Control {
                     value: now,
                     ..control(NOW, "Level", ControlKind::Meter, Quick::Yes)
                 },
-                toggle(ON, "On", device.on, Quick::No),
-                slider(STRENGTH, "Strength", device.device_cap, Quick::No),
+                toggle(ENABLED, "On", device.on, Quick::No),
+                slider(LIMIT, "Strength", device.device_cap, Quick::No),
+            ];
+            if motors {
+                controls.push(slider(MINIMUM, "Minimum", device.floor, Quick::No));
+            }
+            controls.extend([
+                delay_slider(device.delay),
                 choice(FOLLOWS, "Follow", follows, true, Quick::No),
                 control(TEST, "Test", ControlKind::Button, Quick::No),
-            ]
+            ]);
+            controls
         }
     };
     Section {
         key: key.into(),
-        title: title.into(),
+        title: title_of(key, devices.len()),
         controls,
     }
 }
 
-/// The plugin's section, then one per device Intiface knows.
+/// A device section's title: its key, the name, and how many share it.
+fn title_of(key: &str, count: usize) -> String {
+    match count {
+        0 | 1 => key.to_string(),
+        _ => format!("{key} × {count}"),
+    }
+}
+
+/// The plugin's section, then one per device name Intiface knows.
 pub fn sections(connection: Status, prefs: &Prefs, state: Option<&DeviceState>) -> Vec<Section> {
     let mut sections = vec![plugin_section(connection, prefs)];
     let Some(state) = state else {
         return sections;
     };
 
-    let keys = state.keys();
-    for device in state.devices.values() {
-        let now = device.supported().then(|| state.now(device));
-        sections.push(device_section(
-            &keys[&device.index],
-            &device.name,
-            now,
-            prefs,
-        ));
+    for (key, devices) in state.groups() {
+        sections.push(device_section(key, &devices, state, prefs));
     }
     sections
 }

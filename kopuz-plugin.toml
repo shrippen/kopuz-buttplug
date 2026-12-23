@@ -10,7 +10,9 @@ network = ["$server"]
 [integration]
 server = "url"
 controls = true
-listens = ["playback", "audio"]
+listens = ["playback", "audio", "tick"]
+# How soon a device stops when the music ends without a word from kopuz.
+tick-ms = 100
 
 [[integration.field]]
 key = "url"

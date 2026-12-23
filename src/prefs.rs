@@ -4,10 +4,11 @@
 //! key whether or not that device is present.
 
 use std::collections::BTreeMap;
+use std::time::Duration;
 
 use kopuz_plugin_sdk::SourceError;
 
-use crate::follow::Follow;
+use crate::follow::{Follow, MAX_DELAY};
 
 /// Control keys of the plugin's own section (key "").
 pub const ACTIVE: &str = "active";
@@ -16,13 +17,22 @@ pub const FOLLOW: &str = "follow";
 pub const SCAN: &str = "scan";
 pub const STATUS: &str = "status";
 
-/// Control keys of a device's section; it shares `STRENGTH` and `STATUS`.
+/// Control keys of a device's section; it shares `STATUS`.
 pub const NOW: &str = "now";
-pub const ON: &str = "on";
+pub const ENABLED: &str = "enabled";
+pub const LIMIT: &str = "limit";
+pub const MINIMUM: &str = "minimum";
+pub const DELAY: &str = "delay";
 pub const FOLLOWS: &str = "follows";
 pub const TEST: &str = "test";
 
-pub const DEFAULT_MASTER: f32 = 0.5;
+/// What `ENABLED` and `LIMIT` were called up to 0.1.1, when two devices of one
+/// name had a section each (`Toy#0`, `Toy#1`). kopuz still replays them.
+const OLD_ON: &str = "on";
+const OLD_LIMIT: &str = STRENGTH;
+const OLD_INDEX_MARK: char = '#';
+
+const DEFAULT_MASTER: f32 = 0.5;
 /// Sliders are in percent.
 pub const PERCENT: f32 = 100.0;
 /// The choice value of "Default": like the plugin-wide setting.
@@ -44,6 +54,10 @@ pub struct DevicePrefs {
     pub on: bool,
     /// A cap from 0 to 1, on top of the master.
     pub device_cap: f32,
+    /// The least its motors run at while there is music, from 0 to 1.
+    pub floor: f32,
+    /// How long after the music it moves.
+    pub delay: Duration,
     /// `None` follows the plugin's choice.
     pub follow: Option<Follow>,
 }
@@ -53,9 +67,30 @@ impl Default for DevicePrefs {
         DevicePrefs {
             on: true,
             device_cap: 1.0,
+            floor: 0.0,
+            delay: Duration::ZERO,
             follow: None,
         }
     }
+}
+
+/// What was set in one section; `None` was never set.
+#[derive(Debug, Clone, Copy, Default)]
+struct Stored {
+    on: Option<bool>,
+    device_cap: Option<f32>,
+    floor: Option<f32>,
+    delay: Option<Duration>,
+    /// `Some(None)` is a picked "Default".
+    follow: Option<Option<Follow>>,
+    old_on: Option<bool>,
+    old_cap: Option<f32>,
+}
+
+/// The name in an old section key: `Toy` for `Toy#1`.
+fn old_name(section: &str) -> Option<&str> {
+    let (name, index) = section.rsplit_once(OLD_INDEX_MARK)?;
+    index.parse::<u32>().is_ok().then_some(name)
 }
 
 #[derive(Debug, Clone)]
@@ -63,7 +98,7 @@ pub struct Prefs {
     pub active: bool,
     pub master: f32,
     pub follow: Follow,
-    devices: BTreeMap<String, DevicePrefs>,
+    devices: BTreeMap<String, Stored>,
 }
 
 impl Default for Prefs {
@@ -81,6 +116,13 @@ fn invalid(why: &str) -> SourceError {
     SourceError::InvalidInput(why.to_string())
 }
 
+/// From this value up a switch counts as on; kopuz sends 0 or 1.
+const SWITCH_ON: f32 = 0.5;
+
+fn is_on(value: f32) -> bool {
+    value >= SWITCH_ON
+}
+
 /// A slider's percent as a fraction.
 fn fraction(value: f32) -> Result<f32, SourceError> {
     if !(0.0..=PERCENT).contains(&value) {
@@ -89,14 +131,50 @@ fn fraction(value: f32) -> Result<f32, SourceError> {
     Ok(value / PERCENT)
 }
 
+/// A slider's milliseconds as a delay.
+fn delay_of(value: f32) -> Result<Duration, SourceError> {
+    let longest = MAX_DELAY.as_millis() as f32;
+    if !(0.0..=longest).contains(&value) {
+        return Err(invalid(&format!("a delay is from 0 to {longest} ms")));
+    }
+    Ok(Duration::from_millis(value.round() as u64))
+}
+
 fn follow_of(text: &str) -> Result<Follow, SourceError> {
     Follow::from_key(text).ok_or_else(|| invalid("that is not something to follow"))
 }
 
 impl Prefs {
-    /// A device's settings; the defaults for one never set.
+    /// A device's settings; the defaults for one never set. Where only values
+    /// from 0.1.1 or older are there, the most careful of them holds, as nothing
+    /// tells which of two devices of one name an old value was for: off beats
+    /// on, and the lowest limit wins.
     pub fn device(&self, key: &str) -> DevicePrefs {
-        self.devices.get(key).copied().unwrap_or_default()
+        let own = self.devices.get(key).copied().unwrap_or_default();
+        let old = || {
+            self.devices
+                .iter()
+                .filter(|(section, _)| *section == key || old_name(section) == Some(key))
+                .map(|(_, stored)| stored)
+        };
+        let defaults = DevicePrefs::default();
+
+        DevicePrefs {
+            on: own
+                .on
+                .unwrap_or_else(|| old().filter_map(|stored| stored.old_on).all(|on| on)),
+            device_cap: own.device_cap.unwrap_or_else(|| {
+                old()
+                    .filter_map(|stored| stored.old_cap)
+                    .fold(defaults.device_cap, f32::min)
+            }),
+            floor: own.floor.unwrap_or(defaults.floor),
+            delay: own.delay.unwrap_or(defaults.delay),
+            follow: own
+                .follow
+                .or_else(|| old().find_map(|stored| stored.follow))
+                .unwrap_or(defaults.follow),
+        }
     }
 
     /// What a device follows: its own choice, else the plugin's.
@@ -122,7 +200,7 @@ impl Prefs {
     fn act_plugin(&mut self, control: &str, value: f32, text: &str) -> Result<Action, SourceError> {
         match control {
             ACTIVE => {
-                self.active = value >= 0.5;
+                self.active = is_on(value);
                 Ok(match self.active {
                     true => Action::Nothing,
                     false => Action::StopAll,
@@ -148,30 +226,39 @@ impl Prefs {
         value: f32,
         text: &str,
     ) -> Result<Action, SourceError> {
-        if !matches!(control, ON | STRENGTH | FOLLOWS | TEST) {
-            return Err(invalid("there is no such control"));
-        }
         if control == TEST {
             return Ok(Action::Test(section.to_string()));
         }
 
-        let device = self.devices.entry(section.to_string()).or_default();
+        // Kept only once the value is known to be good.
+        let mut device = self.devices.get(section).copied().unwrap_or_default();
+        device.set(control, value, text)?;
+        self.devices.insert(section.to_string(), device);
+        Ok(match (control, device.on) {
+            (ENABLED, Some(false)) => Action::StopDevice(section.to_string()),
+            _ => Action::Nothing,
+        })
+    }
+}
+
+impl Stored {
+    fn set(&mut self, control: &str, value: f32, text: &str) -> Result<(), SourceError> {
         match control {
-            ON => {
-                device.on = value >= 0.5;
-                if !device.on {
-                    return Ok(Action::StopDevice(section.to_string()));
-                }
-            }
-            STRENGTH => device.device_cap = fraction(value)?,
-            _ => {
-                device.follow = match text {
+            ENABLED => self.on = Some(is_on(value)),
+            LIMIT => self.device_cap = Some(fraction(value)?),
+            MINIMUM => self.floor = Some(fraction(value)?),
+            DELAY => self.delay = Some(delay_of(value)?),
+            OLD_ON => self.old_on = Some(is_on(value)),
+            OLD_LIMIT => self.old_cap = Some(fraction(value)?),
+            FOLLOWS => {
+                self.follow = Some(match text {
                     LIKE_REST => None,
                     _ => Some(follow_of(text)?),
-                }
+                })
             }
+            _ => return Err(invalid("there is no such control")),
         }
-        Ok(Action::Nothing)
+        Ok(())
     }
 }
 
@@ -191,7 +278,7 @@ mod tests {
     #[test]
     fn a_device_setting_is_kept_before_the_device_exists() {
         let mut prefs = Prefs::default();
-        prefs.act("Toy", STRENGTH, 40.0, "").unwrap();
+        prefs.act("Toy", LIMIT, 40.0, "").unwrap();
         prefs.act("Toy", FOLLOWS, 0.0, "beat").unwrap();
         assert_eq!(prefs.device("Toy").device_cap, 0.4);
         assert_eq!(prefs.follows("Toy"), Follow::Beat);
@@ -206,15 +293,64 @@ mod tests {
         let mut prefs = Prefs::default();
         assert_eq!(prefs.act("", ACTIVE, 0.0, "").unwrap(), Action::StopAll);
         assert_eq!(
-            prefs.act("Toy", ON, 0.0, "").unwrap(),
+            prefs.act("Toy", ENABLED, 0.0, "").unwrap(),
             Action::StopDevice("Toy".into())
         );
-        assert_eq!(prefs.act("Toy", ON, 1.0, "").unwrap(), Action::Nothing);
+        assert_eq!(prefs.act("Toy", ENABLED, 1.0, "").unwrap(), Action::Nothing);
         assert_eq!(prefs.act("", SCAN, 0.0, "").unwrap(), Action::Scan);
         assert_eq!(
             prefs.act("Toy", TEST, 0.0, "").unwrap(),
             Action::Test("Toy".into())
         );
+    }
+
+    #[test]
+    fn old_values_carry_over_and_the_most_careful_wins() {
+        let mut prefs = Prefs::default();
+        prefs.act("Toy", OLD_LIMIT, 60.0, "").unwrap();
+        prefs.act("Toy#0", OLD_LIMIT, 20.0, "").unwrap();
+        prefs.act("Toy#1", OLD_LIMIT, 80.0, "").unwrap();
+        prefs.act("Toy", OLD_ON, 1.0, "").unwrap();
+        prefs.act("Toy#1", OLD_ON, 0.0, "").unwrap();
+        prefs.act("Toy#1", FOLLOWS, 0.0, "beat").unwrap();
+        prefs.act("Toys#1", OLD_LIMIT, 5.0, "").unwrap();
+        prefs.act("Toy#x", OLD_LIMIT, 5.0, "").unwrap();
+
+        let toy = prefs.device("Toy");
+        assert_eq!(toy.device_cap, 0.2);
+        assert!(!toy.on);
+        assert_eq!(toy.follow, Some(Follow::Beat));
+    }
+
+    #[test]
+    fn a_new_value_replaces_the_old_ones_whatever_the_replay_order() {
+        let new = [(LIMIT, 70.0, ""), (ENABLED, 1.0, ""), (FOLLOWS, 0.0, "")];
+        let old = [(OLD_LIMIT, 20.0, ""), (OLD_ON, 0.0, "")];
+        for new_first in [true, false] {
+            let mut prefs = Prefs::default();
+            let mut acts: Vec<_> = new.map(|act| ("Toy", act)).to_vec();
+            acts.extend(old.map(|act| ("Toy#0", act)));
+            acts.push(("Toy#0", (FOLLOWS, 0.0, "beat")));
+            if !new_first {
+                acts.reverse();
+            }
+            for (section, (control, value, text)) in acts {
+                prefs.act(section, control, value, text).unwrap();
+            }
+
+            let toy = prefs.device("Toy");
+            assert_eq!(toy.device_cap, 0.7);
+            assert!(toy.on);
+            assert_eq!(toy.follow, None);
+        }
+    }
+
+    #[test]
+    fn a_name_that_looks_like_an_old_key_keeps_its_own_settings() {
+        let mut prefs = Prefs::default();
+        prefs.act("Toy#2", LIMIT, 30.0, "").unwrap();
+        assert_eq!(prefs.device("Toy#2").device_cap, 0.3);
+        assert_eq!(prefs.device("Toy").device_cap, 1.0);
     }
 
     #[test]
@@ -228,7 +364,12 @@ mod tests {
             ("", FOLLOW, 0.0, LIKE_REST),
             ("", "nope", 0.0, ""),
             ("", NOW, 0.0, ""),
-            ("Toy", STRENGTH, 120.0, ""),
+            ("Toy", LIMIT, 120.0, ""),
+            ("Toy", OLD_LIMIT, 120.0, ""),
+            ("Toy", MINIMUM, 120.0, ""),
+            ("Toy", DELAY, 501.0, ""),
+            ("Toy", DELAY, -1.0, ""),
+            ("Toy", DELAY, f32::NAN, ""),
             ("Toy", FOLLOWS, 0.0, "bogus"),
             ("Toy", "nope", 0.0, ""),
             ("Toy", STATUS, 0.0, ""),
