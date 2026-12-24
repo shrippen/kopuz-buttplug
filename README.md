@@ -26,6 +26,9 @@ usually `ws://127.0.0.1:12345`) under **Settings → Connectivity** and turn
 It needs kopuz 1.1.0 or later, or a nightly from 2026-11-30 on: the first
 with plugin API 0.2 and live controls for integration plugins.
 
+It drives vibrating, rotating, oscillating, constricting and inflating motors,
+and strokers.
+
 ## Permissions
 
 Network access only to the address you enter. It reads nothing from the
@@ -38,6 +41,8 @@ cargo test
 cargo build --release --target wasm32-wasip2
 ```
 
+How it is built: [ARCHITECTURE.md](ARCHITECTURE.md).
+
 To build against a kopuz checkout that is not released yet, point the SDK at
 it in `.cargo/config.toml` (not committed):
 
@@ -48,4 +53,4 @@ kopuz-plugin-sdk = { path = "../kopuz/daemon/plugins/sdk" }
 
 ## License
 
-EUPL-1.2, like kopuz.
+[EUPL-1.2](LICENSE), like kopuz.
